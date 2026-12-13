@@ -2,14 +2,13 @@
 import { Inter, Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import { Printer, ShieldCheck } from "lucide-react";
 import { HubPill, ViewTabs } from "@/components/TopNav";
+import { instagramLink } from "@/lib/social";
 import "./globals.css";
 
 /** Instagram is configured by env — no code change needed to set your shop handle. */
-const igHandle = (process.env.NEXT_PUBLIC_INSTAGRAM_HANDLE ?? "").trim().replace(/^@+/, "");
-const igUrl = process.env.NEXT_PUBLIC_INSTAGRAM_URL?.trim()
-  || (igHandle ? `https://instagram.com/${igHandle}` : "");
-const instagramUrl = igUrl || null;
-const instagramLabel = igHandle ? `@${igHandle}` : "us on Instagram";
+const ig = instagramLink(process.env.NEXT_PUBLIC_INSTAGRAM_HANDLE, process.env.NEXT_PUBLIC_INSTAGRAM_URL);
+const instagramUrl = ig.url;
+const instagramLabel = ig.label;
 
 /** Lucide removed brand icons; this is the Instagram glyph. */
 function InstagramGlyph({ className }: { className?: string }) {
