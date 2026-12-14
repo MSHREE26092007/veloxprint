@@ -44,6 +44,37 @@ export function listOrders(): OrderData[] {
   return orders.map(o => shape(o, items.filter(i => i.order_id === o.id)));
 }
 
+/** OTP state for the secure handover endpoint. */
+export function getOtpState(orderId: string) {
+  const r = db.prepare("SELECT pickup_pin, payment_status, order_status, otp_attempts, otp_locked_until FROM orders WHERE id=?")
+    .get(orderId) as { pickup_pin: string; payment_status: string; order_status: string; otp_attempts: number; otp_locked_until: string | null } | undefined;
+  return r ?? null;
+}
+
+export function recordOtpFailure(orderId: string, attempts: number, lockedUntil: string | null) {
+  db.prepare("UPDATE orders SET otp_attempts=?, otp_locked_until=?, updated_at=datetime('now') WHERE id=?")
+    .run(attempts, lockedUntil, orderId);
+}
+
+export function recordOtpSuccess(orderId: string) {
+  const now = new Date().toISOString();
+  db.prepare("UPDATE orders SET otp_attempts=0, otp_locked_until=NULL, otp_verified_at=?, updated_at=datetime('now') WHERE id=?")
+    .run(now, orderId);
+}
+
+/** Customer lookup by phone (digits already normalized by caller) — PINs stripped. */
+export function listOrdersByPhone(phoneDigits: string): OrderData[] {
+  const digits = (s: string) => {
+    let d = s.replace(/\D/g, "");
+    if (d.length >= 12 && d.startsWith("91")) d = d.slice(2);
+    if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
+    return d;
+  };
+  return listOrders()
+    .filter(o => digits(o.customerPhone) === phoneDigits)
+    .map(o => ({ ...o, pickupPin: "" }));
+}
+
 export function getOrder(id: string): OrderData | null {
   const o = db.prepare(`${ORDER_SELECT} WHERE o.id=?`).get(id) as OrderRow | undefined;
   if (!o) return null;

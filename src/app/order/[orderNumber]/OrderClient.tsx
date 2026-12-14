@@ -5,10 +5,11 @@ import QRCode from "qrcode";
 import { motion } from "framer-motion";
 import {
   Check, Clock, IndianRupee, Loader2, MapPin, Bike, Store, Lock,
-  Smartphone, Printer, Flame, ShieldOff, ArrowLeft, Copy, CheckCheck, Timer,
+  Smartphone, Printer, Flame, ShieldOff, ArrowLeft, Copy, CheckCheck, Timer, MessageCircle,
 } from "lucide-react";
 import Link from "next/link";
 import { fetchOrder, markPaid } from "@/lib/api";
+import { orderShareText, whatsappNumber } from "@/lib/customer";
 import { createClient } from "@/lib/supabase/client";
 import { inr, inrShort, upiIntent, BINDING_LABELS, PAPER_LABELS } from "@/lib/pricing";
 import type { Order } from "@/types/print";
@@ -172,18 +173,34 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
         <div className="px-5 pb-5">
           <div className="flex flex-col sm:flex-row items-center gap-5">
             <div className="flex-1 w-full text-center sm:text-left">
-              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">Your pickup PIN</p>
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
+                {order.fulfillmentType === "delivery" ? "Delivery secret code — give this to the agent" : "Your pickup secret code"}
+              </p>
               {paid ? (
-                <button type="button" onClick={copyPin} className="group inline-flex items-center gap-2 mt-1" aria-label="Copy PIN">
+                <button type="button" onClick={copyPin} className="group inline-flex items-center gap-2 mt-1" aria-label="Copy secret code">
                   <span className="font-mono text-5xl sm:text-6xl font-extrabold tracking-[0.18em] text-slate-900">
                     {order.pickupPin.split("").join(" ")}
                   </span>
                   {copied ? <CheckCheck className="size-5 text-emerald-600" /> : <Copy className="size-5 text-slate-300 group-hover:text-slate-500 transition" />}
                 </button>
               ) : (
-                <p className="mt-2 text-slate-400 font-semibold inline-flex items-center gap-2"><Lock className="size-5" /> PIN unlocks after payment</p>
+                <p className="mt-2 text-slate-400 font-semibold inline-flex items-center gap-2"><Lock className="size-5" /> Code unlocks after payment</p>
               )}
-              <p className="mt-2 text-xs text-slate-500">Show this PIN or QR at the counter. Keep it private.</p>
+              <p className="mt-2 text-xs text-slate-500">
+                {order.fulfillmentType === "delivery"
+                  ? "Tell this code only to your delivery agent. They enter it on the site to confirm you received the right order — wrong codes lock after 3 tries."
+                  : "Show this code (or QR) at the counter. The shop enters it on the site to hand over your prints — never share it with strangers."}
+              </p>
+              <div className="mt-3 flex flex-wrap justify-center sm:justify-start gap-2">
+                <a href={`https://wa.me/${whatsappNumber(order.customerPhone)}?text=${encodeURIComponent(orderShareText({ ...order, pickupPin: paid ? order.pickupPin : undefined }))}`}
+                  target="_blank" rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] hover:bg-emerald-600 text-white px-3.5 py-2 text-xs font-bold transition">
+                  <MessageCircle className="size-3.5" /> Send to my WhatsApp
+                </a>
+                <a href="/track" className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] px-3.5 py-2 text-xs font-bold text-slate-600 hover:border-indigo-300 transition">
+                  Find later via Track
+                </a>
+              </div>
               <div className="mt-3 inline-flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
                 <span><strong className="text-slate-800">{order.customerName}</strong></span>
                 <span className="font-mono">{order.customerPhone}</span>

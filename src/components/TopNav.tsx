@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, MapPin, Check, Printer, Ticket, Store } from "lucide-react";
+import { ChevronDown, MapPin, Check, Printer, Ticket, Store, LifeBuoy } from "lucide-react";
 import { fetchHubs, fetchOrders, type Hub } from "@/lib/api";
 
 /* One shared poll for the whole header (hubs + queue counters). */
@@ -109,6 +109,7 @@ export function ViewTabs() {
     { href: "/", label: "Order Print", short: "Print", icon: Printer, active: pathname === "/" },
     { href: activeOrder ? `/order/${encodeURIComponent(activeOrder)}` : "/", label: "Pickup Pass", short: "Pass", icon: Ticket, active: onOrder, live: Boolean(activeOrder) },
     { href: "/admin/queue", label: "Shop Queue", short: "Queue", icon: Store, active: pathname.startsWith("/admin"), badge: pending },
+    { href: "/help", label: "Help · Track", short: "Help", icon: LifeBuoy, active: pathname.startsWith("/help") || pathname.startsWith("/track") },
   ];
 
   return (
@@ -118,8 +119,8 @@ export function ViewTabs() {
           className={`relative inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-bold whitespace-nowrap transition ${
             t.active ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>
           <t.icon className="size-3.5 shrink-0" />
-          <span className="hidden sm:inline">{t.label}</span>
-          <span className="sm:hidden">{t.short}</span>
+          <span className="hidden min-[420px]:inline">{t.label}</span>
+          <span className="min-[420px]:hidden">{t.short}</span>
           {t.live && (
             <span className="relative grid place-items-center shrink-0">
               <span className="size-1.5 rounded-full bg-emerald-500" />

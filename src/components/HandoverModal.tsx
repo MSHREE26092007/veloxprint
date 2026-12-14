@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
 import { X, Delete, ShieldCheck, Loader2, KeyRound } from "lucide-react";
+import { verifyHandover } from "@/lib/api";
 import type { Order } from "@/types/print";
 
 interface Props {
@@ -10,26 +11,39 @@ interface Props {
   onComplete: (order: Order) => Promise<void> | void;
 }
 
-/** PIN handover: operator types the customer PIN; match triggers shred + purge. */
+/**
+ * OTP handover: operator/agent asks the customer for their secret code and
+ * types it here. The SERVER validates (3 wrong tries → 15-min lock) and, on
+ * success, collects the order and purges its files. Never compare locally.
+ */
 export function HandoverModal({ order, onClose, onComplete }: Props) {
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [shredding, setShredding] = useState(false);
 
   async function submit() {
     if (busy || pin.length !== 4) return;
-    if (pin !== order.pickupPin) {
-      setError("PIN doesn't match this order. Ask the customer to re-check.");
-      setPin("");
-      return;
-    }
     setError(null);
-    setShredding(true);
-    await new Promise(r => setTimeout(r, 900)); // let the shred animation read
     setBusy(true);
-    await onComplete(order);
-    setBusy(false);
+    try {
+      const res = await verifyHandover(order.id, pin);
+      if (!res.ok) {
+        setError(res.message ?? "That code doesn't match this order.");
+        if (typeof res.attemptsLeft === "number") setAttemptsLeft(res.attemptsLeft);
+        setPin("");
+        return;
+      }
+      setShredding(true);
+      await new Promise(r => setTimeout(r, 900)); // let the shred animation read
+      await onComplete(res.order ?? order);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Verification failed. Try again.");
+      setPin("");
+    } finally {
+      setBusy(false);
+    }
   }
 
   function tap(d: string) {
@@ -69,9 +83,10 @@ export function HandoverModal({ order, onClose, onComplete }: Props) {
           <>
             <div className="text-center">
               <span className="inline-grid place-items-center size-11 rounded-2xl bg-indigo-50 text-[#4F46E5]"><KeyRound className="size-5.5" /></span>
-              <p className="font-display font-extrabold text-lg mt-2">Complete handover</p>
+              <p className="font-display font-extrabold text-lg mt-2">Verify customer code</p>
               <p className="text-xs text-slate-500 mt-0.5">
-                Ask the customer for the 4-digit PIN for <span className="font-mono font-bold text-slate-700">#{order.orderNumber}</span>.
+                Ask the customer for their 4-digit secret code for <span className="font-mono font-bold text-slate-700">#{order.orderNumber}</span>.
+                {attemptsLeft !== null && attemptsLeft <= 1 && <span className="block font-bold text-red-600 mt-1">Only {attemptsLeft} attempt left before a 15-minute lock.</span>}
               </p>
             </div>
 
@@ -100,7 +115,7 @@ export function HandoverModal({ order, onClose, onComplete }: Props) {
             <button type="button" onClick={submit} disabled={pin.length !== 4 || busy}
               className="mt-3 w-full rounded-2xl bg-[#10B981] hover:bg-emerald-600 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold py-3 inline-flex items-center justify-center gap-2 transition">
               {busy ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4.5" />}
-              Verify PIN & complete
+              Verify code & complete handover
             </button>
             <p className="mt-2 text-center text-[10px] text-slate-400">On success, files are permanently deleted from storage.</p>
           </>

@@ -64,12 +64,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 <strong className="text-slate-700"> permanently deleted 15 minutes after order completion</strong> (immediately on collection).
               </span>
             </div>
-            {instagramUrl && (
-              <a href={instagramUrl} target="_blank" rel="noreferrer me"
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4F46E5] hover:text-[#4338CA]">
-                <InstagramGlyph className="size-3.5" /> Follow {instagramLabel} for updates &amp; offers
-              </a>
-            )}
+            <nav className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold" aria-label="Footer">
+              <a href="/track" className="text-[#4F46E5] hover:text-[#4338CA]">Track my order</a>
+              <a href="/help" className="text-[#4F46E5] hover:text-[#4338CA]">Help &amp; FAQ</a>
+              {instagramUrl && (
+                <a href={instagramUrl} target="_blank" rel="noreferrer me"
+                  className="inline-flex items-center gap-1.5 text-[#4F46E5] hover:text-[#4338CA]">
+                  <InstagramGlyph className="size-3.5" /> Follow {instagramLabel}
+                </a>
+              )}
+            </nav>
           </div>
         </footer>
       </body>

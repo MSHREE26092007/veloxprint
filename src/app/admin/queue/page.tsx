@@ -116,9 +116,10 @@ export default function AdminQueuePage() {
   }
 
   async function completeHandover(order: Order) {
-    await act(() => purgeOrder(order.id));
+    // OTP already verified server-side by HandoverModal — just refresh the queue.
     await load();
     setHandover(null);
+    void order;
   }
 
   async function saveSettings() {

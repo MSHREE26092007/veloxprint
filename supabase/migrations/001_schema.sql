@@ -32,6 +32,9 @@ create table if not exists public.orders (
   payment_status    text not null default 'pending' check (payment_status in ('pending','paid')),
   payment_ref       text,
   order_status      text not null default 'queued' check (order_status in ('queued','printing','ready','collected')),
+  otp_attempts      int not null default 0,              -- failed handover-code tries
+  otp_locked_until  timestamptz,                        -- lockout after 3 wrong tries (15 min)
+  otp_verified_at   timestamptz,                        -- set when the customer's code verified
   created_at        timestamptz not null default now(),
   updated_at        timestamptz not null default now()
 );

@@ -12,6 +12,7 @@ import { computeBill, itemTotal, makeOrderNumber, makePin, DEFAULT_RATES, type R
 import type { Order, OrderItem, PrintHub } from "@/types/print";
 import { randomUUID } from "crypto";
 import * as local from "./orders";
+import { judgeOtp, nextLock, type OtpVerdict } from "@/lib/otp";
 
 export const mode: "supabase" | "local" = isSupabaseConfigured ? "supabase" : "local";
 export const BUCKET = "print-documents";
@@ -107,6 +108,47 @@ export async function listOrdersDb(): Promise<Order[]> {
   return (orders as OrderRow[]).map(o => shape(o, ((items ?? []) as ItemRow[]).filter(i => i.order_id === o.id)));
 }
 
+/** Customer lookup by phone — PINs never leave the server on this path. */
+export async function lookupOrdersDb(q: { number?: string; phone?: string }): Promise<Order[]> {
+  if (mode === "local") {
+    if (q.number) {
+      const o = local.getOrderByNumber(q.number) ?? local.getOrder(q.number);
+      return o ? [o] : [];
+    }
+    if (q.phone) return local.listOrdersByPhone(q.phone);
+    return [];
+  }
+  const sb = await createServiceSupabase(); if (!sb) return [];
+  if (q.number) {
+    const o = await getOrderDb(q.number);
+    return o ? [o] : [];
+  }
+  if (q.phone) {
+    const variants = [...new Set([q.phone, `91${q.phone}`, `+91${q.phone}`, `0${q.phone}`, q.phone.replace(/^(\d{5})(\d{5})$/, "$1 $2")])];
+    const { data: orders } = await sb.from("orders").select(ORDER_COLS).in("customer_phone", variants).order("created_at", { ascending: false }).limit(20);
+    if (!orders) return [];
+    const ids = (orders as OrderRow[]).map(o => o.id);
+    const { data: items } = await sb.from("order_items").select("*").in("order_id", ids).order("created_at");
+    return (orders as OrderRow[]).map(o => ({ ...shape(o, ((items ?? []) as ItemRow[]).filter(i => i.order_id === o.id)), pickupPin: "" }));
+  }
+  return [];
+}
+
+/** True once the customer's OTP has been verified for this order (production purge gate). */
+export async function otpVerifiedDb(orderId: string): Promise<boolean> {
+  if (mode === "local") {
+    const s = local.getOtpState(orderId);
+    if (!s) return false;
+    // local.getOtpState doesn't expose verified_at; check via order status path
+    const db = (await import("./db")).default;
+    const row = db.prepare("SELECT otp_verified_at FROM orders WHERE id=?").get(orderId) as { otp_verified_at: string | null } | undefined;
+    return !!row?.otp_verified_at;
+  }
+  const sb = await createServiceSupabase(); if (!sb) return false;
+  const { data } = await sb.from("orders").select("otp_verified_at").eq("id", orderId).maybeSingle();
+  return !!data?.otp_verified_at;
+}
+
 export async function getOrderDb(id: string): Promise<Order | null> {
   if (mode === "local") return local.getOrder(id) ?? local.getOrderByNumber(id);
   const sb = await createServiceSupabase(); if (!sb) return null;
@@ -115,6 +157,52 @@ export async function getOrderDb(id: string): Promise<Order | null> {
   if (!o) return null;
   const { data: items } = await sb.from("order_items").select("*").eq("order_id", (o as OrderRow).id);
   return shape(o as OrderRow, (items ?? []) as ItemRow[]);
+}
+
+/**
+ * Secure handover: verify the customer's secret code against the order.
+ * On success the order is collected and files are purged immediately.
+ * Returns the policy verdict (with attemptsLeft on failure).
+ */
+export async function verifyHandoverDb(orderId: string, code: string): Promise<OtpVerdict & { order?: Order }> {
+  if (mode === "local") {
+    const s = local.getOtpState(orderId);
+    if (!s) return { ok: false, reason: "wrong_code", attemptsLeft: 0, message: "Order not found." };
+    const verdict = judgeOtp({
+      code, expected: s.pickup_pin, attempts: s.otp_attempts,
+      lockedUntil: s.otp_locked_until, orderStatus: s.order_status, paymentStatus: s.payment_status,
+    });
+    if (!verdict.ok) {
+      if (verdict.reason === "wrong_code") {
+        const attempts = s.otp_attempts + 1;
+        local.recordOtpFailure(orderId, attempts, nextLock(attempts));
+      }
+      return verdict;
+    }
+    local.recordOtpSuccess(orderId);
+    local.setOrderStatus(orderId, "collected"); // purges files
+    return { ok: true, order: local.getOrder(orderId) ?? undefined };
+  }
+
+  const sb = await createServiceSupabase();
+  if (!sb) return { ok: false, reason: "wrong_code", attemptsLeft: 0, message: "Database unavailable." };
+  const { data: row } = await sb.from("orders")
+    .select("pickup_pin,payment_status,order_status,otp_attempts,otp_locked_until").eq("id", orderId).maybeSingle();
+  if (!row) return { ok: false, reason: "wrong_code", attemptsLeft: 0, message: "Order not found." };
+  const verdict = judgeOtp({
+    code, expected: row.pickup_pin, attempts: row.otp_attempts ?? 0,
+    lockedUntil: row.otp_locked_until ?? null, orderStatus: row.order_status, paymentStatus: row.payment_status,
+  });
+  if (!verdict.ok) {
+    if (verdict.reason === "wrong_code") {
+      const attempts = (row.otp_attempts ?? 0) + 1;
+      await sb.from("orders").update({ otp_attempts: attempts, otp_locked_until: nextLock(attempts) }).eq("id", orderId);
+    }
+    return verdict;
+  }
+  await sb.from("orders").update({ otp_attempts: 0, otp_locked_until: null, otp_verified_at: new Date().toISOString() }).eq("id", orderId);
+  await setOrderStatusDb(orderId, "collected"); // purges files
+  return { ok: true, order: (await getOrderDb(orderId)) ?? undefined };
 }
 
 export interface CreateInput {

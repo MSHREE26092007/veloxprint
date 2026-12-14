@@ -83,6 +83,11 @@ CREATE TABLE IF NOT EXISTS rate_settings (
 `);
 
 // ── migrations for existing databases (idempotent) ──────────────────────────
+const orderCols = db.prepare("PRAGMA table_info(orders)").all() as { name: string }[];
+if (!orderCols.some(c => c.name === "otp_attempts")) db.exec("ALTER TABLE orders ADD COLUMN otp_attempts INTEGER NOT NULL DEFAULT 0");
+if (!orderCols.some(c => c.name === "otp_locked_until")) db.exec("ALTER TABLE orders ADD COLUMN otp_locked_until TEXT");
+if (!orderCols.some(c => c.name === "otp_verified_at")) db.exec("ALTER TABLE orders ADD COLUMN otp_verified_at TEXT");
+
 const hubCols = db.prepare("PRAGMA table_info(print_hubs)").all() as { name: string }[];
 if (!hubCols.some(c => c.name === "latitude")) db.exec("ALTER TABLE print_hubs ADD COLUMN latitude REAL");
 if (!hubCols.some(c => c.name === "longitude")) db.exec("ALTER TABLE print_hubs ADD COLUMN longitude REAL");

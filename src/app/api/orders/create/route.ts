@@ -3,6 +3,16 @@ import { createOrderDb } from "@/lib/server/repository";
 import { MAX_FILE_BYTES } from "@/lib/pdfParser";
 import type { OrderItem } from "@/types/print";
 
+/** Basic abuse guard: max 10 orders per IP per 10 minutes (in-memory, per instance). */
+const hits = new Map<string, number[]>();
+function rateLimited(ip: string): boolean {
+  const now = Date.now();
+  const window = hits.get(ip)?.filter(t => now - t < 10 * 60_000) ?? [];
+  window.push(now);
+  hits.set(ip, window);
+  return window.length > 10;
+}
+
 /**
  * POST /api/orders/create
  * multipart: `meta` JSON = { customerName, customerPhone, hubId, fulfillmentType,
@@ -10,6 +20,9 @@ import type { OrderItem } from "@/types/print";
  * Server generates order number + 4-digit PIN, recomputes price, stores files.
  */
 export async function POST(req: NextRequest) {
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "unknown";
+  if (rateLimited(ip)) return NextResponse.json({ error: "Too many orders from this connection. Wait a few minutes and try again." }, { status: 429 });
+
   const form = await req.formData();
   const metaRaw = form.get("meta");
   if (typeof metaRaw !== "string") return bad("Missing order metadata");

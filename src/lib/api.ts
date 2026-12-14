@@ -33,6 +33,14 @@ export const fetchOrders = () => fetch("/api/orders", { cache: "no-store" }).the
 export const fetchOrder = (idOrNumber: string) =>
   fetch(`/api/orders?id=${encodeURIComponent(idOrNumber)}`, { cache: "no-store" }).then(r => j<Order>(r));
 
+/** Customer's own orders by phone (for the Track page). */
+export const fetchMyOrders = (phone: string) =>
+  fetch(`/api/orders?phone=${encodeURIComponent(phone)}`, { cache: "no-store" }).then(r => j<Order[]>(r));
+
+/** Find an order by its VP-#### number (forgiving about #, spaces, lowercase). */
+export const fetchOrderByNumber = (number: string) =>
+  fetch(`/api/orders?number=${encodeURIComponent(number)}`, { cache: "no-store" }).then(r => j<Order[]>(r));
+
 export interface CreateOrderPayload {
   customerName: string; customerPhone: string; hubId: string | null;
   fulfillmentType: "pickup" | "delivery"; deliveryAddress: string | null;
@@ -67,6 +75,18 @@ export const purgeOrder = (orderId: string) =>
     method: "POST", headers: { "Content-Type": "application/json", ...adminHeaders() },
     body: JSON.stringify({ orderId }),
   }).then(r => j<{ ok: boolean; order: Order }>(r));
+
+/** OTP handover: verify the customer's secret code → collected + files purged. */
+export interface OtpResult { ok: boolean; reason?: string; attemptsLeft?: number; message?: string; order?: Order }
+export async function verifyHandover(orderId: string, code: string): Promise<OtpResult> {
+  const res = await fetch("/api/orders/verify-handover", {
+    method: "POST", headers: { "Content-Type": "application/json", ...adminHeaders() },
+    body: JSON.stringify({ orderId, code }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok && !body?.message) throw new Error(body?.error ?? `Handover failed (${res.status})`);
+  return body as OtpResult;
+}
 
 export const setHubStatus = (id: string, store_status: Hub["store_status"]) =>
   fetch("/api/hubs", { method: "PATCH", headers: { "Content-Type": "application/json", ...adminHeaders() }, body: JSON.stringify({ id, store_status }) })
