@@ -139,16 +139,22 @@ export const inr = (n: number) =>
 /** Compact label preserves paise so checkout never rounds away a charge. */
 export const inrShort = (n: number) => "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 
-/** UPI deep-link intent. `payee` comes from NEXT_PUBLIC_UPI_ID. */
-export function upiIntent(amount: number, note: string, payee?: string): string {
+/** Direct UPI instructions only; an app launch never confirms payment. */
+export function upiIntent(amount: number | null, note: string, payee?: string, payeeName = "VeloxPrint"): string {
   if (!payee) return "";
+  if (amount !== null) {
+    const paise = Math.round(amount * 100);
+    if (!Number.isFinite(amount) || !Number.isSafeInteger(paise) || paise <= 0
+      || Math.abs(amount - paise / 100) > 0.000001) return "";
+  }
   const params = new URLSearchParams({
     pa: payee,
-    pn: "VeloxPrint",
-    am: amount.toFixed(2),
+    pn: payeeName,
     cu: "INR",
     tn: note,
   });
+  // A standalone payment page has no bill. The payer enters the agreed amount.
+  if (amount !== null) params.set("am", amount.toFixed(2));
   return `upi://pay?${params.toString()}`;
 }
 

@@ -3,11 +3,11 @@ import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, MapPin, Check, Printer, Ticket, Store, LifeBuoy } from "lucide-react";
-import { fetchHubs, fetchOrders, getAdminSecret, savedOrderAccess, type Hub } from "@/lib/api";
+import { ChevronDown, MapPin, Check, Printer, Ticket, Wallet, LifeBuoy } from "lucide-react";
+import { fetchHubs, savedOrderAccess, type Hub } from "@/lib/api";
 
-/* One shared poll for the whole header (hubs + queue counters). */
-const initialHeader: { hubs: Hub[]; pending: number; activeOrder: string | null; selectedHubId: string | null } = { hubs: [], pending: 0, activeOrder: null, selectedHubId: null };
+/* One shared public poll for hub availability and this device's saved pass. */
+const initialHeader: { hubs: Hub[]; activeOrder: string | null; selectedHubId: string | null } = { hubs: [], activeOrder: null, selectedHubId: null };
 let cache = initialHeader;
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -18,15 +18,9 @@ async function refresh() {
   refreshing = true;
   try {
     const hubs = await fetchHubs();
-    let pending = 0;
-    const secret = getAdminSecret();
-    if (secret) {
-      try { pending = (await fetchOrders()).filter(order => order.paymentStatus === "paid" && order.orderStatus !== "collected").length; } catch { /* Locked terminals do not expose queue information. */ }
-    }
-    if (secret !== getAdminSecret()) pending = 0;
     let selectedHubId: string | null = null;
     try { selectedHubId = localStorage.getItem("velox_hub"); } catch { /* Optional preference. */ }
-    cache = { hubs, pending, activeOrder: savedOrderAccess()[0]?.orderNumber ?? null, selectedHubId };
+    cache = { hubs, activeOrder: savedOrderAccess()[0]?.orderNumber ?? null, selectedHubId };
     listeners.forEach(listener => listener());
   } catch { /* The builder displays actionable availability errors. */ }
   finally { refreshing = false; }
@@ -102,15 +96,15 @@ export function HubPill() {
   );
 }
 
-/** Segmented view switcher: Order Print · Pickup Pass · Shop Queue. */
+/** Public customer navigation. Operator tools live on the separate admin site. */
 export function ViewTabs() {
   const pathname = usePathname();
-  const { pending, activeOrder } = useHeaderData();
+  const { activeOrder } = useHeaderData();
   const onOrder = pathname.startsWith("/order/");
   const tabs = [
     { href: "/", label: "Order Print", short: "Print", icon: Printer, active: pathname === "/" },
     { href: activeOrder ? `/order/${encodeURIComponent(activeOrder)}` : "/track", label: "Pickup Pass", short: "Pass", icon: Ticket, active: onOrder, live: Boolean(activeOrder) },
-    { href: "/admin/queue", label: "Shop Queue", short: "Queue", icon: Store, active: pathname.startsWith("/admin"), badge: pending },
+    { href: "/payment", label: "Payment", short: "Pay", icon: Wallet, active: pathname.startsWith("/payment") },
     { href: "/help", label: "Help · Track", short: "Help", icon: LifeBuoy, active: pathname.startsWith("/help") || pathname.startsWith("/track") },
   ];
 
@@ -128,9 +122,6 @@ export function ViewTabs() {
               <span className="size-1.5 rounded-full bg-emerald-500" />
               <span className="absolute size-1.5 rounded-full bg-emerald-500 dot-ping" />
             </span>
-          )}
-          {typeof t.badge === "number" && t.badge > 0 && (
-            <span className="min-w-[18px] h-[18px] grid place-items-center rounded-full bg-[#4F46E5] text-white text-[9px] font-extrabold px-1 font-mono">{t.badge}</span>
           )}
         </Link>
       ))}

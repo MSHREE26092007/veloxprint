@@ -71,6 +71,8 @@ beforeEach(() => {
   vi.stubEnv("RAZORPAY_KEY_SECRET", secret);
   vi.stubEnv("RAZORPAY_WEBHOOK_SECRET", webhookSecret);
   vi.stubEnv("NEXT_PUBLIC_UPI_ID", "");
+  vi.stubEnv("NEXT_PUBLIC_UPI_PAYEE_NAME", "");
+  vi.stubEnv("NEXT_PUBLIC_UPI_QR_IMAGE", "");
   vi.stubGlobal("fetch", fetchMock);
   db.getOrderDb.mockResolvedValue(order);
   db.getOrderByPaymentOrder.mockResolvedValue(order);
@@ -81,6 +83,71 @@ beforeEach(() => {
   guard.isOperatorAuthorized.mockReturnValue(false);
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+describe("public direct UPI configuration", () => {
+  beforeEach(() => {
+    vi.stubEnv("PAYMENTS_PROVIDER", "manual");
+    vi.stubEnv("NEXT_PUBLIC_UPI_ID", "shreem4495@nyes");
+    vi.stubEnv("NEXT_PUBLIC_UPI_PAYEE_NAME", "SHREE M");
+    vi.stubEnv("NEXT_PUBLIC_UPI_QR_IMAGE", "/payments/shree-m-upi.png");
+  });
+
+  it("returns only public payment instructions and performs no payment operation", () => {
+    expect(publicPaymentConfig()).toEqual({
+      provider: "manual", onlineAvailable: false, testMode: true, counterAvailable: true,
+      upiId: "shreem4495@nyes", upiPayeeName: "SHREE M", upiQrImage: "/payments/shree-m-upi.png",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+    expect(db.attachPaymentOrder).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "yourshop@upi", "veloxprint@upi", "missing-at-sign"])(
+    "hides all direct instructions for an absent or unusable recipient: %s", value => {
+      vi.stubEnv("NEXT_PUBLIC_UPI_ID", value);
+      expect(publicPaymentConfig()).toMatchObject({ upiId: null, upiPayeeName: null, upiQrImage: null });
+    },
+  );
+
+  it("keeps Razorpay checkout available without mixing in direct UPI instructions", () => {
+    vi.stubEnv("PAYMENTS_PROVIDER", "razorpay");
+    expect(publicPaymentConfig()).toMatchObject({
+      provider: "razorpay", onlineAvailable: true, upiId: null, upiPayeeName: null, upiQrImage: null,
+    });
+  });
+
+  it("supports a configured recipient without a supplied QR image", () => {
+    vi.stubEnv("NEXT_PUBLIC_UPI_ID", "qa@upi");
+    vi.stubEnv("NEXT_PUBLIC_UPI_PAYEE_NAME", "");
+    vi.stubEnv("NEXT_PUBLIC_UPI_QR_IMAGE", "");
+    expect(publicPaymentConfig()).toMatchObject({ upiId: "qa@upi", upiPayeeName: "VeloxPrint", upiQrImage: null });
+  });
+
+  it.each([
+    "https://example.com/qr.png", "//example.com/qr.png", "/payments/../qr.png",
+    "/payments/qr.svg", "/payments/qr.png?recipient=other", "data:image/png;base64,AA==",
+  ])("rejects an external or unsupported image path: %s", path => {
+    vi.stubEnv("NEXT_PUBLIC_UPI_QR_IMAGE", path);
+    expect(publicPaymentConfig()).toMatchObject({ upiId: "shreem4495@nyes", upiQrImage: null });
+  });
+
+  it.each([
+    ["NEXT_PUBLIC_UPI_ID", "other@upi"],
+    ["NEXT_PUBLIC_UPI_PAYEE_NAME", "Other Counter"],
+  ])("does not show the supplied QR under changed recipient details: %s", (name, value) => {
+    vi.stubEnv(name, value);
+    expect(publicPaymentConfig().upiQrImage).toBeNull();
+  });
+
+  it("trims configured public details", () => {
+    vi.stubEnv("NEXT_PUBLIC_UPI_ID", " shreem4495@nyes ");
+    vi.stubEnv("NEXT_PUBLIC_UPI_PAYEE_NAME", " SHREE M ");
+    vi.stubEnv("NEXT_PUBLIC_UPI_QR_IMAGE", " /payments/shree-m-upi.png ");
+    expect(publicPaymentConfig()).toMatchObject({
+      upiId: "shreem4495@nyes", upiPayeeName: "SHREE M", upiQrImage: "/payments/shree-m-upi.png",
+    });
+  });
+});
 
 describe("payment validation", () => {
   it("verifies exact raw-body signatures and refuses missing or malformed signatures", () => {

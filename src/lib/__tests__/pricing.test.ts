@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeBill, itemTotal, parsePageRange, ratePerPage, DEFAULT_RATES, inrShort } from "../pricing";
+import { computeBill, itemTotal, parsePageRange, ratePerPage, DEFAULT_RATES, inrShort, upiIntent } from "../pricing";
 
 describe("parsePageRange", () => {
   it("all → every page", () => { expect(parsePageRange("all", 3)).toEqual([1, 2, 3]); });
@@ -24,6 +24,41 @@ describe("rates", () => {
   it("A3 doubles, glossy flat", () => {
     expect(ratePerPage("bw", "single", "A3")).toBe(4);
     expect(ratePerPage("color", "single", "glossy")).toBe(25);
+  });
+});
+
+describe("direct UPI payment links", () => {
+  it("includes the exact order amount, recipient and order note", () => {
+    const link = new URL(upiIntent(78.25, "VeloxPrint VP-1234", "shreem4495@nyes", "SHREE M"));
+    expect(link.protocol).toBe("upi:");
+    expect(link.hostname).toBe("pay");
+    expect(Object.fromEntries(link.searchParams)).toEqual({
+      pa: "shreem4495@nyes", pn: "SHREE M", cu: "INR", tn: "VeloxPrint VP-1234", am: "78.25",
+    });
+  });
+
+  it("leaves the amount to the payer when there is no order bill", () => {
+    const link = new URL(upiIntent(null, "VeloxPrint payment", "shreem4495@nyes", "SHREE M"));
+    expect(link.searchParams.has("am")).toBe(false);
+    expect(link.searchParams.get("pa")).toBe("shreem4495@nyes");
+    expect(link.searchParams.get("cu")).toBe("INR");
+  });
+
+  it("escapes recipient names and notes without adding payment parameters", () => {
+    const link = new URL(upiIntent(1.5, "VP-1234 & am=999", "qa@upi", "Print & Copy"));
+    expect(link.searchParams.get("pn")).toBe("Print & Copy");
+    expect(link.searchParams.get("tn")).toBe("VP-1234 & am=999");
+    expect(link.searchParams.getAll("am")).toEqual(["1.50"]);
+  });
+
+  it.each([0, -1, NaN, Infinity, 10.001, Number.MAX_SAFE_INTEGER])(
+    "does not launch an unpriced or invalid order amount: %s", amount => {
+      expect(upiIntent(amount, "VeloxPrint VP-1234", "qa@upi", "QA Counter")).toBe("");
+    },
+  );
+
+  it("does not create a transfer link without a recipient", () => {
+    expect(upiIntent(null, "VeloxPrint payment")).toBe("");
   });
 });
 

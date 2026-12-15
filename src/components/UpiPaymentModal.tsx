@@ -1,11 +1,11 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import QRCode from "qrcode";
 import { motion } from "framer-motion";
-import { X, Copy, Check, Loader2, IndianRupee, ShieldCheck, Store, RefreshCw } from "lucide-react";
-import { inr, upiIntent } from "@/lib/pricing";
+import { X, Loader2, IndianRupee, ShieldCheck, Store, RefreshCw } from "lucide-react";
+import { inr } from "@/lib/pricing";
 import { fetchOrder } from "@/lib/api";
 import { checkPayment, fetchPaymentConfig, launchCheckout } from "@/lib/payments";
+import { ManualUpiPayment } from "./ManualUpiPayment";
 import type { Order } from "@/types/print";
 import type { PaymentConfig } from "@/types/payments";
 
@@ -18,8 +18,6 @@ interface Props {
 /** Online checkout is server-verified. Cash and direct UPI require the shop's confirmation. */
 export function UpiPaymentModal({ order, onClose, onConfirmed }: Props) {
   const [config, setConfig] = useState<PaymentConfig | null>(null);
-  const [qr, setQr] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -28,7 +26,6 @@ export function UpiPaymentModal({ order, onClose, onConfirmed }: Props) {
   const confirmed = useRef(false);
   const callbacks = useRef({ onConfirmed, onClose });
   useEffect(() => { callbacks.current = { onConfirmed, onClose }; }, [onConfirmed, onClose]);
-  const link = config?.upiId ? upiIntent(order.totalAmount, `VeloxPrint ${order.orderNumber}`, config.upiId) : null;
 
   useEffect(() => {
     alive.current = true;
@@ -50,15 +47,6 @@ export function UpiPaymentModal({ order, onClose, onConfirmed }: Props) {
     document.addEventListener("keydown", keydown);
     return () => { alive.current = false; document.removeEventListener("keydown", keydown); previous?.focus(); };
   }, []);
-
-  useEffect(() => {
-    if (!link) return;
-    let active = true;
-    QRCode.toDataURL(link, { width: 360, margin: 1, color: { dark: "#0F172A" } })
-      .then(value => { if (active) setQr(value); })
-      .catch(() => { if (active) setError("Could not generate the QR code. Open your UPI app using the button below."); });
-    return () => { active = false; };
-  }, [link]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -91,15 +79,6 @@ export function UpiPaymentModal({ order, onClose, onConfirmed }: Props) {
     } finally { if (alive.current) setBusy(false); }
   }
 
-  async function copyVpa() {
-    if (!config?.upiId) return;
-    try {
-      await navigator.clipboard.writeText(config.upiId);
-      setCopied(true);
-      window.setTimeout(() => { if (alive.current) setCopied(false); }, 1600);
-    } catch { setError("Copy is unavailable. Please copy the UPI ID shown above manually."); }
-  }
-
   return (
     <div className="fixed inset-0 z-50 grid place-items-center p-4">
       <button aria-label="Close payment" className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm cursor-default" onClick={onClose} />
@@ -123,26 +102,8 @@ export function UpiPaymentModal({ order, onClose, onConfirmed }: Props) {
           </button>
         )}
 
-        {link && (
-          <>
-            <div className="mx-auto mt-4 size-52 rounded-2xl border-2 border-dashed border-indigo-200 bg-indigo-50/40 grid place-items-center p-2">
-              {qr ? (
-                // A locally generated data URL does not need image optimization.
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={qr} width={208} height={208} alt="Merchant UPI payment QR code" className="size-full rounded-lg bg-white p-1" />
-              ) : <Loader2 className="size-6 animate-spin text-indigo-400" />}
-            </div>
-            <button type="button" onClick={copyVpa}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-slate-100 hover:bg-slate-200 px-3 py-1.5 text-xs font-mono font-bold text-slate-700">
-              {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
-              {copied ? "Copied!" : config?.upiId}
-            </button>
-            <a href={link} className="mt-3 w-full rounded-2xl bg-[#4F46E5] hover:bg-[#4338CA] text-white font-bold py-3 inline-flex items-center justify-center gap-2">
-              <IndianRupee className="size-5" /> Open UPI app
-            </a>
-            <p className="mt-2 text-xs text-slate-500">The shop checks direct UPI transfers before confirming payment.</p>
-          </>
-        )}
+        {config?.upiId && <ManualUpiPayment upiId={config.upiId} payeeName={config.upiPayeeName ?? "VeloxPrint"}
+          qrImage={config.upiQrImage ?? null} amount={order.totalAmount} orderNumber={order.orderNumber} />}
 
         <div className="mt-4 rounded-2xl bg-slate-50 border border-slate-200 p-3 text-left">
           <p className="inline-flex items-center gap-2 text-sm font-bold text-slate-800"><Store className="size-4" /> Pay at the shop counter</p>

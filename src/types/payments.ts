@@ -3,6 +3,8 @@ export interface PaymentConfig {
   onlineAvailable: boolean;
   testMode: boolean;
   upiId: string | null;
+  upiPayeeName: string | null;
+  upiQrImage: string | null;
   counterAvailable: boolean;
 }
 

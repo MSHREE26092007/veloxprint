@@ -37,12 +37,24 @@ export function publicPaymentConfig(): PaymentConfig {
   const vpa = env("NEXT_PUBLIC_UPI_ID");
   const validVpa = /^[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9.-]{1,63}$/.test(vpa)
     && !/YOUR_|yourshop|example|veloxprint@upi/i.test(vpa);
+  const directUpi = validVpa && provider() === "manual";
+  const configuredName = env("NEXT_PUBLIC_UPI_PAYEE_NAME");
+  const payeeName = configuredName && configuredName.length <= 100 && !/[\u0000-\u001f\u007f]/.test(configuredName)
+    ? configuredName : "VeloxPrint";
+  const configuredQr = env("NEXT_PUBLIC_UPI_QR_IMAGE");
+  let qrImage = /^\/payments\/[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpe?g|webp)$/i.test(configuredQr) ? configuredQr : null;
+  // The supplied image has a fixed recipient. A later VPA change must not keep
+  // showing its old QR under a different payee; generate a matching QR instead.
+  if (qrImage === "/payments/shree-m-upi.png"
+    && (vpa.toLowerCase() !== "shreem4495@nyes" || payeeName.toUpperCase() !== "SHREE M")) qrImage = null;
   return {
     provider: provider() === "razorpay" ? "razorpay" : "manual",
     onlineAvailable: provider() === "razorpay" && paymentConfigurationProblems().length === 0,
     testMode: env("PAYMENTS_MODE") === "test",
     // Direct UPI payments require a human to check the merchant's bank statement.
-    upiId: validVpa && provider() === "manual" ? vpa : null,
+    upiId: directUpi ? vpa : null,
+    upiPayeeName: directUpi ? payeeName : null,
+    upiQrImage: directUpi ? qrImage : null,
     counterAvailable: true,
   };
 }

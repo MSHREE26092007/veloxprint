@@ -14,7 +14,7 @@ npm run setup
 npm run dev
 ~~~
 
-Open http://localhost:3000. The setup command creates a private operator key in the ignored .env.local file. Use that value to unlock **Shop Queue** at /admin/queue. Keep the key private.
+Open http://localhost:3000. The setup command creates a private operator key in the ignored .env.local file. Open /admin/queue directly to unlock **VeloxPrint Admin** with that key; the customer navigation does not link to administration. Keep the key private.
 
 Local development uses SQLite at data/xerox.db and files in data/uploads. Example shops are seeded only for development. Real production shop details can be entered under **Shop Queue → Rate card → Shop details & locations**.
 
@@ -40,13 +40,17 @@ Keep the pickup PIN private. It is both a recovery credential and a handover cod
 
 The operator enters ADMIN_SECRET to unlock the terminal. It is held for the current browser session and sent in an authorization header, never in a URL.
 
+Production uses a separate admin address: https://velox-print-admin.vercel.app. The customer site is https://velox-print-shop.vercel.app, with its UPI page at /payment. The admin site opens the protected queue and has its own navigation, order details, payment-confirmation dialog and shop settings. On Vercel, the project owner can retrieve the operator key from **Project Settings → Environment Variables → ADMIN_SECRET**. Never publish it in a link or customer-facing page.
+
+For each order, independently verify receipt in the bank/UPI account, click **Confirm payment**, enter its reference and acknowledge payment received in full. Cash payments have a separate option. The order then waits for **Approve to print**, which advances it from queued to printing. Mark it ready when printing is complete, and use the customer's PIN for handover. Confirming payment alone does not approve printing.
+
 The queue supports:
 
 - Viewing uploaded print specifications and delivery addresses.
 - Searching all order history by order number or customer phone, beyond the recent queue.
 - Downloading private documents for printing, using authenticated downloads or short-lived Storage URLs.
 - Confirming cash or independently verified manual UPI payments.
-- Advancing paid orders from **queued → printing → ready**.
+- Filtering orders by awaiting payment, awaiting approval, printing, ready or history; advancing paid orders from **queued → printing → ready**.
 - Completing handover only after the customer supplies the correct four-digit PIN.
 - Seeing confirmed deletion, or retrying a deletion that remains pending.
 - Editing the rate card, GST percentage, shop names, addresses, coordinates, wait times, availability and active status.
@@ -62,9 +66,15 @@ Operator API responses omit the customer's PIN and internal storage paths. Three
 ~~~dotenv
 PAYMENTS_PROVIDER=manual
 NEXT_PUBLIC_UPI_ID=
+NEXT_PUBLIC_UPI_PAYEE_NAME=
+NEXT_PUBLIC_UPI_QR_IMAGE=
 ~~~
 
-A blank VPA hides direct UPI options. If a real merchant VPA is configured, the customer can scan its QR or open a UPI app. The shop must check the bank/merchant transaction before confirming the order. A customer click never marks an order paid. Direct UPI instructions appear only in manual mode; Razorpay mode uses the methods enabled for the merchant's Checkout account. Counter payment remains available in either mode.
+A blank UPI ID hides direct UPI options. With real recipient details configured, customers can visit **/payment** before creating an order to view the QR, copy the UPI ID or open a UPI app. That page has no order bill and leaves the amount for the payer to enter after agreeing it with the shop. The payment dialog on an order pass shows its exact server-calculated bill and includes that amount and order number in the app link.
+
+The supplied image is stored unchanged at public/payments/shree-m-upi.png. To display it, set NEXT_PUBLIC_UPI_ID=shreem4495@nyes, NEXT_PUBLIC_UPI_PAYEE_NAME=SHREE M and NEXT_PUBLIC_UPI_QR_IMAGE=/payments/shree-m-upi.png. Its QR contains that recipient and no fixed amount, so customers scanning it must enter the displayed bill themselves. If these recipient details change, the app stops displaying this fixed-recipient image. Other optional QR images must be PNG, JPEG or WebP files directly under public/payments, with a matching /payments/ filename in the setting. Leaving the image setting blank generates a QR from the configured recipient and, for an order, its amount.
+
+The shop must independently check the bank/UPI transaction before confirming payment in the unlocked operator terminal. Scanning the QR, opening an app or copying the UPI ID never marks an order paid. Direct UPI instructions appear only in manual mode; Razorpay mode uses the methods enabled for the merchant's Checkout account. Counter payment remains available in either mode.
 
 ### Verified Razorpay Checkout
 
@@ -138,11 +148,15 @@ Copy the variable names from .env.example into the hosting dashboard:
 | SUPABASE_SECRET_KEY | Server-only database and Storage operations; SUPABASE_SERVICE_ROLE_KEY is also supported |
 | ADMIN_SECRET | Random operator key, minimum 32 characters |
 | CRON_SECRET | Random cleanup key, minimum 32 characters |
+| ADMIN_SITE_URL | Optional separate admin origin; production uses https://velox-print-admin.vercel.app |
+| NEXT_PUBLIC_CUSTOMER_SITE_URL | Customer origin for the admin's storefront link and host redirects |
 | PAYMENTS_PROVIDER | manual or razorpay |
 | PAYMENTS_MODE | test or live when Razorpay is used |
 | RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET | Razorpay Checkout |
 | RAZORPAY_WEBHOOK_SECRET | Signed Razorpay events |
 | NEXT_PUBLIC_UPI_ID | Optional manually verified merchant UPI |
+| NEXT_PUBLIC_UPI_PAYEE_NAME | Public recipient name shown with manual UPI instructions |
+| NEXT_PUBLIC_UPI_QR_IMAGE | Optional /payments/ image path; blank generates a QR from the configured recipient |
 | NEXT_PUBLIC_SHOP_WHATSAPP | Optional real customer-support number |
 | NEXT_PUBLIC_INSTAGRAM_HANDLE or NEXT_PUBLIC_INSTAGRAM_URL | Optional shop profile link |
 
@@ -151,6 +165,8 @@ The native Vercel Supabase integration supplies the URL, publishable key and ser
 Never put the Supabase secret key, service role key or payment secrets in NEXT_PUBLIC_ variables, Git, screenshots or frontend code.
 
 Partial Supabase configuration fails closed. The app refuses to use SQLite on Vercel, where local files cannot provide persistent multi-instance storage.
+
+Add both site domains to the same Vercel project and set the two site URL settings before building. Host-based Next.js redirects send the admin origin's root to /admin/queue, old storefront admin links to the admin origin, and customer pages back to the storefront. API requests remain on their original origin and retain the existing operator authorization checks. Leave ADMIN_SITE_URL unset in local/isolated preview builds to keep /admin/queue on the same local host. These redirects are compiled at build time, so clearing the setting only when launching an already-built test server is insufficient.
 
 ### 3. Real shops and prices
 

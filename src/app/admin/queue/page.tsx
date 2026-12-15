@@ -2,10 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import Link from "next/link";
 import {
   BellRing, Download, Printer, Trash2, Loader2, Settings2, Store, CircleDot,
-  Ban, Eye, ChevronDown, CheckCheck, KeyRound, Wallet, FileText, RefreshCw, Lock, AlertCircle, Plus, Pencil, X, Search,
+  Ban, Eye, ChevronDown, CheckCheck, KeyRound, Wallet, FileText, RefreshCw, Lock, AlertCircle, Plus, Pencil, X, Search, CheckCircle2,
 } from "lucide-react";
 import {
   fetchHubs, fetchOrders, searchOperatorOrders, fetchRates, saveRates, setOrderStatus, markPaid, setHubStatus,
@@ -13,13 +12,16 @@ import {
 } from "@/lib/api";
 import { DEFAULT_RATES, inr, inrShort, BINDING_LABELS, PAPER_LABELS, type Rates } from "@/lib/pricing";
 import { HandoverModal } from "@/components/HandoverModal";
+import { PaymentConfirmationModal } from "@/components/admin/PaymentConfirmationModal";
+import { OrderDetailsModal, orderStage } from "@/components/admin/OrderDetailsModal";
 import type { Order } from "@/types/print";
 
 const NEXT: Record<"queued" | "printing" | "ready", { label: string; next: Order["orderStatus"]; cls: string } | undefined> = {
-  queued: { label: "Start Printing", next: "printing", cls: "bg-[#4F46E5] hover:bg-[#4338CA]" },
+  queued: { label: "Approve to print", next: "printing", cls: "bg-[#4F46E5] hover:bg-[#4338CA]" },
   printing: { label: "Mark Ready", next: "ready", cls: "bg-[#10B981] hover:bg-emerald-600" },
   ready: undefined,
 };
+type OrderFilter = "all" | "payment" | "approval" | "printing" | "ready" | "history";
 
 function beep() {
   try {
@@ -41,13 +43,16 @@ export default function AdminQueuePage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [hubs, setHubs] = useState<Hub[]>([]);
   const [rates, setRates] = useState<Rates>(DEFAULT_RATES);
-  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [draft, setDraft] = useState<Rates>(DEFAULT_RATES);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [handover, setHandover] = useState<Order | null>(null);
+  const [paymentConfirmation, setPaymentConfirmation] = useState<Order | null>(null);
+  const [detailsOrder, setDetailsOrder] = useState<Order | null>(null);
+  const [filter, setFilter] = useState<OrderFilter>("all");
   const [error, setError] = useState<string | null>(null);
   const [downloadId, setDownloadId] = useState<string | null>(null);
   const [hubEditor, setHubEditor] = useState<Hub | "new" | null>(null);
@@ -58,6 +63,7 @@ export default function AdminQueuePage() {
   const searchSequence = useRef(0);
   const loadSequence = useRef(0);
   const pendingLoad = useRef<number | null>(null);
+  const authSequence = useRef(0);
   const seenRef = useRef<Set<string>>(new Set());
   const firstRef = useRef(true);
   const drawerRef = useRef(false);
@@ -68,6 +74,16 @@ export default function AdminQueuePage() {
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
 
+  const resetTerminal = useCallback((message?: string) => {
+    ++authSequence.current; ++loadSequence.current; ++searchSequence.current;
+    pendingLoad.current = null; searchRef.current = "";
+    setAdminSecret(null); setOrders([]); setHubs([]); setLocked(true);
+    setSecretInput(""); setUnlockError(message ?? null); setError(null);
+    setSearchInput(""); setActiveSearch(""); setSearching(false); setRefreshing(false); setFilter("all");
+    setDrawer(false); drawerRef.current = false; setHubEditor(null); setHandover(null); setPaymentConfirmation(null); setDetailsOrder(null); setBusyId(null); setDownloadId(null);
+    firstRef.current = true; seenRef.current = new Set();
+  }, []);
+
   const load = useCallback((): Promise<boolean> => {
     const sequence = ++loadSequence.current;
     pendingLoad.current = sequence;
@@ -76,6 +92,9 @@ export default function AdminQueuePage() {
     return Promise.all([searchRef.current ? searchOperatorOrders(searchRef.current) : fetchOrders(), fetchHubs(true), fetchRates()]).then(([currentOrders, currentHubs, currentRates]) => {
       if (!current()) return false;
       setOrders(currentOrders); setHubs(currentHubs); setRates(currentRates);
+      setDetailsOrder(previous => previous ? currentOrders.find(order => order.id === previous.id) ?? null : null);
+      setPaymentConfirmation(previous => previous ? currentOrders.find(order => order.id === previous.id && order.paymentStatus !== "paid") ?? null : null);
+      setHandover(previous => previous ? currentOrders.find(order => order.id === previous.id && order.orderStatus === "ready") ?? null : null);
       setDraft(previous => drawerRef.current ? previous : currentRates);
       setLocked(false); setError(null);
       const paidIds = new Set(currentOrders.filter(order => order.paymentStatus === "paid").map(order => order.id));
@@ -86,14 +105,13 @@ export default function AdminQueuePage() {
       if (!current()) return false;
       const message = cause instanceof Error ? cause.message : "Could not load the shop queue.";
       if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
-        setLocked(true); setAdminSecret(null); setUnlockError(message); setOrders([]);
+        resetTerminal(message);
       } else { setError(message); }
       return false;
     }).finally(() => {
       if (pendingLoad.current === sequence) pendingLoad.current = null;
-      if (current()) setLoading(false);
     });
-  }, []);
+  }, [resetTerminal]);
 
   useEffect(() => {
     if (getAdminSecret()) void load();
@@ -106,13 +124,17 @@ export default function AdminQueuePage() {
   }, [load]);
 
   async function act<T>(action: () => Promise<T>): Promise<T | null> {
+    const generation = authSequence.current;
+    const secret = getAdminSecret();
+    const current = () => generation === authSequence.current && secret === getAdminSecret();
     setError(null);
-    try { return await action(); }
+    try { const result = await action(); return current() ? result : null; }
     catch (cause) {
+      if (!current()) return null;
       const message = cause instanceof Error ? cause.message : "The action failed. Please try again.";
       setError(message);
       if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
-        setLocked(true); setAdminSecret(null); setUnlockError(message); setOrders([]);
+        resetTerminal(message);
       }
       return null;
     }
@@ -120,7 +142,7 @@ export default function AdminQueuePage() {
 
   async function unlock() {
     if (!secretInput.trim() || unlocking) return;
-    setUnlocking(true); setUnlockError(null);
+    setUnlocking(true); setUnlockError(null); setError(null); ++authSequence.current;
     setAdminSecret(secretInput.trim());
     const unlocked = await load();
     if (unlocked) setSecretInput("");
@@ -132,27 +154,41 @@ export default function AdminQueuePage() {
     const sequence = ++searchSequence.current;
     const value = query.trim();
     searchRef.current = value; setActiveSearch(value);
-    setOrders([]); setSearching(true); firstRef.current = true;
+    setOrders([]); setSearching(true); setDetailsOrder(null); setFilter("all"); firstRef.current = true;
     try { await load(); } finally { if (sequence === searchSequence.current) setSearching(false); }
   }
 
   function lockTerminal() {
-    ++loadSequence.current;
-    ++searchSequence.current;
-    pendingLoad.current = null; setSearching(false);
-    setAdminSecret(null); setOrders([]); setLocked(true);
-    searchRef.current = ""; setSearchInput(""); setActiveSearch("");
+    resetTerminal();
+  }
+
+  async function refreshOrders() {
+    setRefreshing(true);
+    try { await load(); } finally { setRefreshing(false); }
   }
 
   async function advance(order: Order, next: Order["orderStatus"]) {
+    if (order.paymentStatus !== "paid") { setError("Confirm receipt of payment before approving this order for printing."); return; }
+    const generation = authSequence.current;
     setBusyId(order.id);
     try { if (await act(() => setOrderStatus(order.id, next))) await load(); }
-    finally { setBusyId(null); }
+    finally { if (generation === authSequence.current) setBusyId(null); }
   }
-  async function markPaidAction(order: Order) {
-    setBusyId(order.id);
-    try { if (await act(() => markPaid(order.id, "CASH-COUNTER"))) await load(); }
-    finally { setBusyId(null); }
+  async function markPaidAction(order: Order, reference: string): Promise<void> {
+    const generation = authSequence.current;
+    const secret = getAdminSecret();
+    const current = () => generation === authSequence.current && secret === getAdminSecret();
+    setBusyId(order.id); setError(null);
+    try {
+      const updated = await markPaid(order.id, reference);
+      if (!current()) return;
+      setOrders(previous => previous.map(existing => existing.id === updated.id ? updated : existing));
+      setPaymentConfirmation(null);
+      await load();
+    } catch (cause) {
+      if (current() && cause instanceof ApiError && [401, 403].includes(cause.status)) resetTerminal(cause.message);
+      throw cause;
+    } finally { if (current()) setBusyId(null); }
   }
   async function completeHandover() {
     setHandover(null); await load();
@@ -169,64 +205,87 @@ export default function AdminQueuePage() {
     if (await act(() => setHubStatus(hub.id, next))) await load();
   }
   async function openFile(itemId: string, fileName: string) {
+    const generation = authSequence.current;
     setDownloadId(itemId);
     try { await act(() => downloadFile(itemId, fileName)); }
-    finally { setDownloadId(null); }
+    finally { if (generation === authSequence.current) setDownloadId(null); }
   }
   async function retryPurge(orderId: string) {
+    const generation = authSequence.current;
     setBusyId(orderId);
     try { if (await act(() => purgeOrder(orderId))) await load(); }
-    finally { setBusyId(null); }
+    finally { if (generation === authSequence.current) setBusyId(null); }
   }
 
   const active = orders.filter(o => o.orderStatus !== "collected");
   const done = orders.filter(o => o.orderStatus === "collected");
+  const awaitingPayment = active.filter(order => order.paymentStatus !== "paid");
+  const awaitingApproval = active.filter(order => order.paymentStatus === "paid" && order.orderStatus === "queued");
+  const printing = active.filter(order => order.orderStatus === "printing");
+  const readyOrders = active.filter(order => order.orderStatus === "ready");
+  const filteredActive = filter === "payment" ? awaitingPayment : filter === "approval" ? awaitingApproval :
+    filter === "printing" ? printing : filter === "ready" ? readyOrders : filter === "history" ? [] : active;
+  const filters: { value: OrderFilter; label: string; count: number }[] = [
+    { value: "all", label: "All orders", count: orders.length },
+    { value: "payment", label: "Awaiting payment", count: awaitingPayment.length },
+    { value: "approval", label: "Awaiting approval", count: awaitingApproval.length },
+    { value: "printing", label: "Printing", count: printing.length },
+    { value: "ready", label: "Ready", count: readyOrders.length },
+    { value: "history", label: "History", count: done.length },
+  ];
   const revenue = done.reduce((s, o) => s + o.totalAmount, 0);
 
-  if (loading) return <div className="grid place-items-center py-24 text-slate-400"><Loader2 className="size-8 animate-spin" /></div>;
-
   if (locked) return (
-    <div className="mx-auto max-w-sm rounded-3xl bg-white border border-[#E2E8F0] shadow-sm p-6 text-center space-y-3 mt-8">
+    <div className="mx-auto max-w-sm rounded-3xl bg-white border border-[#E2E8F0] shadow-sm p-6 text-center space-y-3 mt-8 sm:mt-16">
       <span className="inline-grid place-items-center size-12 rounded-2xl bg-indigo-50 text-[#4F46E5]"><Lock className="size-6" /></span>
-      <h1 className="font-display font-extrabold text-lg">Operator terminal locked</h1>
-      <p className="text-xs text-slate-500">Enter your shop access key to unlock printing, rates and handover. It is kept only for this browser session.</p>
+      <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-indigo-500">Private admin workspace</p>
+      <h1 className="font-display font-extrabold text-xl">Operator terminal locked</h1>
+      <p className="text-sm leading-relaxed text-slate-500">Enter your shop access key to view orders, confirm payments and approve printing.</p>
       <input aria-label="Shop access key" type="password" value={secretInput} onChange={e => setSecretInput(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter") unlock(); }}
-        placeholder="••••••••••••" autoFocus
+        placeholder="••••••••••••" autoFocus autoComplete="current-password" disabled={unlocking}
         className="w-full rounded-xl border border-[#E2E8F0] px-3 py-2.5 text-sm font-mono outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
       {error && <p role="alert" className="text-xs text-amber-700">{error}</p>}
-      {unlockError && <p className="text-xs font-bold text-red-600">{unlockError}</p>}
-      <button disabled={unlocking} onClick={unlock} className="w-full rounded-2xl bg-[#4F46E5] hover:bg-[#4338CA] text-white font-bold py-3 transition">{unlocking ? "Unlocking…" : "Unlock terminal"}</button>
-      {getAdminSecret() && (
-        <button onClick={() => { setAdminSecret(null); setSecretInput(""); }} className="text-[11px] font-bold text-slate-400 underline underline-offset-2">Clear saved secret</button>
-      )}
+      {unlockError && <p role="alert" className="text-xs font-bold text-red-600">{unlockError}</p>}
+      <button disabled={unlocking || !secretInput.trim()} onClick={unlock} className="w-full rounded-2xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold py-3 transition">{unlocking ? "Unlocking…" : "Unlock terminal"}</button>
+      <p className="text-[11px] leading-relaxed text-slate-400">The access key is kept only for this browser session. Lock this terminal when you finish.</p>
+      <button type="button" disabled={unlocking} onClick={() => resetTerminal()} className="text-[11px] font-bold text-slate-400 underline underline-offset-2 disabled:opacity-40">Clear saved access key</button>
     </div>
   );
 
   return (
     <div className="space-y-4 min-w-0">
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800 flex items-start gap-2"><AlertCircle className="size-4 shrink-0 mt-0.5" /><span className="flex-1">{error}</span><button type="button" onClick={() => void load()} className="font-bold underline">Retry</button></div>}
-      <div className="flex justify-end"><button type="button" onClick={lockTerminal} className="text-xs font-bold text-slate-500 inline-flex gap-1"><Lock className="size-3.5" /> Lock terminal</button></div>
       {/* Header */}
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
         <div className="min-w-0">
-          <h1 className="font-display text-xl font-extrabold tracking-tight inline-flex items-center gap-2 flex-wrap">
+          <h1 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight inline-flex items-center gap-2 flex-wrap">
             <span className="relative grid place-items-center">
               <BellRing className="size-5 text-[#4F46E5]" />
               {active.length > 0 && <span className="absolute -right-1 -top-1 size-2 rounded-full bg-emerald-500 ring-2 ring-white" />}
             </span>
-            Shop Queue
-            <span className="rounded-full bg-[#4F46E5] text-white px-2 py-0.5 text-[11px] font-mono">{active.length} live</span>
+            Orders & print approvals
           </h1>
           <p className="text-[11px] text-slate-500 mt-1 inline-flex items-center gap-1.5">
-            <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" /> Auto-refreshing every 5s · new paid jobs beep
+            <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" /> Live queue · refreshes every 5s · new paid orders beep
           </p>
         </div>
-        <button onClick={() => setDrawer(v => !v)} aria-expanded={drawer}
-          className="shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-bold hover:border-indigo-300 hover:text-[#4F46E5] transition">
-          <Settings2 className="size-3.5" /> Rate card
-          <ChevronDown className={`size-3.5 transition ${drawer ? "rotate-180" : ""}`} />
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={refreshing} onClick={() => void refreshOrders()} aria-label="Refresh orders"
+            className="grid size-9 place-items-center rounded-xl border border-slate-200 bg-white text-slate-500 transition hover:border-indigo-300 hover:text-indigo-600 disabled:opacity-50"><RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} /></button>
+          <button type="button" onClick={() => setDrawer(v => !v)} aria-expanded={drawer}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2.5 text-xs font-bold hover:border-indigo-300 hover:text-[#4F46E5] transition">
+            <Settings2 className="size-3.5" /> Rates & shops
+            <ChevronDown className={`size-3.5 transition ${drawer ? "rotate-180" : ""}`} />
+          </button>
+          <button type="button" onClick={lockTerminal} className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-bold text-white transition hover:bg-slate-800"><Lock className="size-3.5" /> Lock terminal</button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-x-5 gap-y-2 rounded-2xl border border-indigo-100 bg-indigo-50/70 px-4 py-3 text-xs font-semibold text-indigo-800">
+        <span className="inline-flex items-center gap-1.5"><Wallet className="size-3.5" /> 1. Confirm payment</span>
+        <span className="inline-flex items-center gap-1.5"><Printer className="size-3.5" /> 2. Approve to print</span>
+        <span className="inline-flex items-center gap-1.5"><KeyRound className="size-3.5" /> 3. Verify PIN at handover</span>
       </div>
 
       <form onSubmit={event => { event.preventDefault(); void searchOrders(searchInput); }} className="rounded-2xl bg-white border border-slate-200 p-3 space-y-2">
@@ -239,11 +298,12 @@ export default function AdminQueuePage() {
       </form>
 
       {/* Stats strip */}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {[
-          { label: "Live jobs", value: String(active.length), cls: "text-[#4F46E5]" },
-          { label: "Completed", value: String(done.length), cls: "text-[#10B981]" },
-          { label: "Collected ₹", value: inrShort(revenue), cls: "text-slate-900" },
+          { label: "Active orders", value: String(active.length), cls: "text-slate-900" },
+          { label: "Awaiting payment", value: String(awaitingPayment.length), cls: "text-amber-600" },
+          { label: "Awaiting approval", value: String(awaitingApproval.length), cls: "text-indigo-600" },
+          { label: "Collected amount", value: inrShort(revenue), cls: "text-emerald-600" },
         ].map(s => (
           <div key={s.label} className="rounded-2xl bg-white border border-[#E2E8F0] px-3 py-2.5">
             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{s.label}</p>
@@ -271,7 +331,7 @@ export default function AdminQueuePage() {
                 ] as [keyof Rates, string][]).map(([k, label]) => (
                   <label key={k} className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                     {label}
-                    <input type="number" step="0.5" min={0} value={draft[k]}
+                    <input type="number" step="0.01" min={k === "a3Multiplier" ? 0.01 : 0} max={k === "gstPercent" ? 100 : 9999.99} value={draft[k]}
                       onChange={e => setDraft(d => ({ ...d, [k]: parseFloat(e.target.value) || 0 }))}
                       className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-2.5 py-2 font-mono text-sm font-bold text-slate-900 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
                   </label>
@@ -313,10 +373,22 @@ export default function AdminQueuePage() {
         )}
       </AnimatePresence>
 
+      <div className="space-y-2">
+        <nav aria-label="Order filters" className="flex flex-wrap gap-2">
+          {filters.map(option => (
+            <button key={option.value} type="button" aria-pressed={filter === option.value} onClick={() => setFilter(option.value)}
+              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition ${filter === option.value ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-200 bg-white text-slate-600 hover:border-indigo-300"}`}>
+              {option.label}<span className={`min-w-5 rounded-md px-1.5 py-0.5 text-center font-mono text-[10px] ${filter === option.value ? "bg-white/20 text-white" : "bg-slate-100 text-slate-500"}`}>{option.count}</span>
+            </button>
+          ))}
+        </nav>
+        <p className="text-[11px] text-slate-400">{activeSearch ? "Counts reflect your search results." : "Showing recent orders. Search by order number or phone to find older orders."}</p>
+      </div>
+
       {/* Job cards */}
-      <div className="space-y-3">
+      <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-2">
         <AnimatePresence initial={false}>
-          {active.map(o => {
+          {filteredActive.map(o => {
             const action = NEXT[o.orderStatus as "queued" | "printing" | "ready"];
             const ready = o.orderStatus === "ready";
             const totalPages = o.items.reduce((s, i) => s + i.billablePages * i.copies, 0);
@@ -327,9 +399,8 @@ export default function AdminQueuePage() {
                 <div className="px-4 pt-3 pb-2 flex items-start justify-between gap-2 border-b border-slate-100">
                   <div className="min-w-0">
                     <p className="font-mono font-extrabold text-base truncate">#{o.orderNumber}</p>
-                    <p className="text-[11px] text-slate-500 truncate">
-                      {o.customerName} · <span className="font-mono">{o.customerPhone}</span> · {new Date(o.createdAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}
-                    </p>
+                    <p className="text-[11px] text-slate-500 truncate">{o.customerName} · <span className="font-mono">{o.customerPhone}</span></p>
+                    <p className="mt-0.5 text-[10px] text-slate-400">{new Date(o.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} IST</p>
                   </div>
                   <div className="text-right shrink-0">
                     <p className="font-mono text-base font-extrabold">{inr(o.totalAmount)}</p>
@@ -337,6 +408,10 @@ export default function AdminQueuePage() {
                   </div>
                 </div>
 
+                <div className="flex flex-wrap gap-1.5 px-4 pt-3 text-[10px] font-extrabold">
+                  <span className={`rounded-full px-2 py-1 ${ready ? "bg-emerald-50 text-emerald-700" : o.paymentStatus !== "paid" ? "bg-amber-50 text-amber-700" : "bg-indigo-50 text-indigo-700"}`}>{orderStage(o)}</span>
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 ${o.paymentStatus === "paid" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>{o.paymentStatus === "paid" && <CheckCircle2 className="size-3" />}{o.paymentStatus === "paid" ? "Paid" : "Unpaid"}</span>
+                </div>
                 <div className="px-4 pt-2 text-xs text-slate-600"><strong>{o.fulfillmentType === "delivery" ? "Delivery" : "Pickup"}</strong> · {o.hubName ?? "Print hub"}{o.fulfillmentType === "delivery" && <p className="mt-1 whitespace-pre-wrap">{o.deliveryAddress}</p>}</div>
                 <div className="px-4 py-3 space-y-2">
                   {o.items.map(it => (
@@ -364,52 +439,59 @@ export default function AdminQueuePage() {
                 </div>
 
                 <div className="px-4 pb-3 flex flex-wrap gap-2">
-                  {o.paymentStatus !== "paid" ? (
-                    <button disabled={busyId === o.id} onClick={() => markPaidAction(o)}
+                  {o.paymentStatus !== "paid" && (
+                    <button type="button" disabled={busyId !== null} onClick={() => { setError(null); setPaymentConfirmation(o); }}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-3.5 py-2.5 text-xs font-bold disabled:opacity-50 transition">
-                      {busyId === o.id ? <Loader2 className="size-3.5 animate-spin" /> : <Wallet className="size-3.5" />} Mark Paid (cash)
-                    </button>
-                  ) : action ? (
-                    <button disabled={busyId === o.id} onClick={() => advance(o, action.next)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl ${action.cls} text-white px-3.5 py-2.5 text-xs font-bold disabled:opacity-50 transition`}>
-                      {busyId === o.id ? <Loader2 className="size-3.5 animate-spin" /> : <Printer className="size-3.5" />} {action.label}
-                    </button>
-                  ) : (
-                    <button onClick={() => setHandover(o)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] hover:bg-emerald-600 text-white px-3.5 py-2.5 text-xs font-bold pulse-ready transition">
-                      <KeyRound className="size-3.5" /> Complete Handover
+                      <Wallet className="size-3.5" /> Confirm payment
                     </button>
                   )}
-                  <Link href={`/order/${encodeURIComponent(o.orderNumber)}`}
+                  {action ? (
+                    <button type="button" disabled={o.paymentStatus !== "paid" || busyId !== null} onClick={() => advance(o, action.next)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl ${action.cls} text-white px-3.5 py-2.5 text-xs font-bold disabled:bg-slate-200 disabled:text-slate-400 transition`}>
+                      {busyId === o.id ? <Loader2 className="size-3.5 animate-spin" /> : <Printer className="size-3.5" />} {action.label}
+                    </button>
+                  ) : o.paymentStatus === "paid" && ready ? (
+                    <button type="button" disabled={busyId !== null} onClick={() => setHandover(o)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] hover:bg-emerald-600 text-white px-3.5 py-2.5 text-xs font-bold pulse-ready disabled:opacity-50 transition">
+                      <KeyRound className="size-3.5" /> Complete Handover
+                    </button>
+                  ) : null}
+                  <button type="button" onClick={() => { setError(null); setDetailsOrder(o); }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] px-3.5 py-2.5 text-xs font-bold hover:border-indigo-300 transition">
                     <Eye className="size-3.5" /> Order details
-                  </Link>
+                  </button>
                 </div>
+                {o.orderStatus === "queued" && <p className="border-t border-slate-100 bg-slate-50/70 px-4 py-2.5 text-[11px] leading-relaxed text-slate-500">{o.paymentStatus === "paid" ? "Approval moves this order to Printing. Use Download / Print to send each document to your printer." : "Confirm receipt of the full payment to enable print approval."}</p>}
               </motion.article>
             );
           })}
         </AnimatePresence>
 
-        {!active.length && (
-          <div className="rounded-2xl border-2 border-dashed border-slate-200 bg-white p-10 text-center text-slate-400">
+        {searching && <div role="status" className="col-span-full rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500"><Loader2 className="mx-auto mb-2 size-6 animate-spin text-indigo-500" />Searching orders…</div>}
+        {!searching && (filter === "history" ? !done.length : !filteredActive.length && !(filter === "all" && done.length)) && (
+          <div className="col-span-full rounded-2xl border-2 border-dashed border-slate-200 bg-white p-10 text-center text-slate-400">
             <Printer className="size-10 mx-auto mb-2 text-slate-300" />
-            <p className="font-display font-bold text-slate-600">Queue is clear</p>
-            <p className="text-xs mt-1">Place a test order — it lands here instantly.</p>
+            <p className="font-display font-bold text-slate-600">{activeSearch ? "No orders match this view" : filter === "approval" ? "No orders awaiting approval" : filter === "payment" ? "No payments awaiting confirmation" : filter === "printing" ? "No orders are printing" : filter === "ready" ? "No orders ready for handover" : filter === "history" ? "No completed orders loaded" : "No orders yet"}</p>
+            <p className="text-xs mt-1">{activeSearch ? "Check the order number or phone, or choose another filter." : filter === "all" ? "New customer orders appear here automatically." : "Use search to find an older order, or choose another view."}</p>
+            {filter !== "all" && <button type="button" onClick={() => setFilter("all")} className="mt-3 text-xs font-bold text-indigo-600">Show all orders</button>}
           </div>
         )}
       </div>
 
       {/* Completed */}
-      {done.length > 0 && (
-        <details className="rounded-2xl bg-white border border-[#E2E8F0] p-4">
+      {done.length > 0 && (filter === "all" || filter === "history") && (
+        <details key={`${filter}:${activeSearch}`} open={filter === "history" || Boolean(activeSearch)} className="rounded-2xl bg-white border border-[#E2E8F0] p-4">
           <summary className="font-bold text-sm cursor-pointer inline-flex items-center gap-2">
             <Trash2 className="size-4 text-slate-400" /> Completed ({done.length})
           </summary>
           <ul className="mt-2 space-y-1.5 text-xs text-slate-500">
             {done.map(o => (
-              <li key={o.id} className="flex justify-between gap-2 border-b border-slate-100 last:border-0 pb-1.5 last:pb-0">
-                <span className="truncate"><span className="font-mono font-bold text-slate-700">#{o.orderNumber}</span> · {o.customerName}</span>
-                <div className="text-right shrink-0"><span className="font-mono font-bold">{inr(o.totalAmount)}</span>{!o.items.every(item => item.isFilePurged) && <button type="button" disabled={busyId === o.id} onClick={() => retryPurge(o.id)} className="block text-xs font-bold text-amber-700 mt-1">{busyId === o.id ? "Deleting…" : "Retry file deletion"}</button>}</div>
+              <li key={o.id} className="flex justify-between gap-3 border-b border-slate-100 last:border-0 py-2 last:pb-0">
+                <button type="button" onClick={() => { setError(null); setDetailsOrder(o); }} aria-label={`View order ${o.orderNumber}`} className="min-w-0 text-left hover:text-indigo-600">
+                  <span className="block truncate"><span className="font-mono font-bold text-slate-700">#{o.orderNumber}</span> · {o.customerName}</span>
+                  <span className="mt-0.5 block text-[10px] text-slate-400">{o.items.every(item => item.isFilePurged) ? "Collected · documents deleted" : "Collected · document deletion pending"}</span>
+                </button>
+                <div className="text-right shrink-0"><span className="font-mono font-bold">{inr(o.totalAmount)}</span>{!o.items.every(item => item.isFilePurged) && <button type="button" disabled={busyId !== null} onClick={() => retryPurge(o.id)} className="block text-xs font-bold text-amber-700 mt-1 disabled:opacity-50">{busyId === o.id ? "Deleting…" : "Retry file deletion"}</button>}</div>
               </li>
             ))}
           </ul>
@@ -417,6 +499,8 @@ export default function AdminQueuePage() {
       )}
 
       <AnimatePresence>
+        {paymentConfirmation && <PaymentConfirmationModal key={paymentConfirmation.id} order={paymentConfirmation} onClose={() => setPaymentConfirmation(null)} onConfirm={reference => markPaidAction(paymentConfirmation, reference)} />}
+        {detailsOrder && <OrderDetailsModal order={detailsOrder} onClose={() => setDetailsOrder(null)} onDownload={openFile} downloadId={downloadId} error={error} />}
         {hubEditor && <HubEditor hub={hubEditor === "new" ? null : hubEditor} onClose={() => setHubEditor(null)} onSaved={async () => { setHubEditor(null); await load(); }} />}
         {handover && <HandoverModal order={handover} onClose={() => setHandover(null)} onComplete={completeHandover} />}
       </AnimatePresence>
