@@ -1,106 +1,224 @@
-# VeloxPrint — Instant On-Demand Printing
+# VeloxPrint
 
-Mobile-first print ordering: upload documents → customise per file → pay via UPI → collect with a 4-digit PIN (or hyperlocal delivery). Operator dashboard with live queue, rate-card manager, hub status, and automatic file purge.
+Mobile-first print ordering with a customer pickup pass, private document uploads, verified payment, and an operator queue.
 
-**Stack:** Next.js 16 App Router · TypeScript (strict) · Tailwind CSS 4 · Framer Motion · Lucide · `pdf-lib` + `pdfjs-dist` (client-side page count + page-1 thumbnails) · Supabase Postgres/Storage/Realtime with `@supabase/ssr` and RLS · UPI deep links.
+The complete workflow is: upload → select print options and shop → place order → verify payment → print → mark ready → verify the customer's PIN → collect and delete documents.
 
-## Quick start
+## Run locally
 
-```bash
-npm install
-npm run dev        # http://localhost:3000
-# production: npm run build && npm start -- -p 3000
-```
+Use Node.js 24 LTS and npm.
 
-Runs immediately with a **built-in local backend** (SQLite at `data/velox.db` + disk uploads). Add Supabase env vars and the same UI switches to Postgres + private Storage with zero code changes — `src/lib/server/repository.ts` picks the mode per request.
+~~~bash
+npm ci
+npm run setup
+npm run dev
+~~~
 
-## Current location
+Open http://localhost:3000. The setup command creates a private operator key in the ignored .env.local file. Use that value to unlock **Shop Queue** at /admin/queue. Keep the key private.
 
-- Tap **Use my location** in Delivery & details. The browser asks permission once; the fix is cached (`velox_location`) and reused.
-- With a fix, pickup hubs sort nearest-first, the nearest open hub auto-selects (unless you picked one manually), distances show on each hub card, and delivery gets your GPS coordinates to attach to the address.
-- Geolocation needs **HTTPS or localhost** — on plain HTTP browsers block it; the app never hard-blocks ordering: denied/unavailable falls back to manual hub selection with a friendly message.
-- Replace demo hub coordinates (`src/lib/server/db.ts` demoCoords, or Supabase `latitude`/`longitude` columns) with your real shop locations.
+Local development uses SQLite at data/xerox.db and files in data/uploads. Example shops are seeded only for development. Real production shop details can be entered under **Shop Queue → Rate card → Shop details & locations**.
 
-## Supabase setup (production mode)
+There are no fake customer payment confirmations. The default payment mode accepts counter payments; only the unlocked operator terminal can confirm receipt. Set a real merchant VPA to additionally display manual UPI instructions.
 
-1. Create a project, open **SQL Editor**, run [`supabase/migrations/001_schema.sql`](supabase/migrations/001_schema.sql). It creates `print_hubs`, `orders`, `order_items`, `rate_settings`, the private **`print-documents`** bucket, RLS policies, Realtime publication, and `purge_expired_order_files()`.
-2. Enable **pg_cron** (Database → Extensions) and schedule the purge (statement at the bottom of the migration).
-3. Copy `.env.example` → `.env.local`:
-   ```
-   NEXT_PUBLIC_SUPABASE_URL=…
-   NEXT_PUBLIC_SUPABASE_ANON_KEY=…
-   SUPABASE_SERVICE_ROLE_KEY=…      # server-only: uploads, purge, signed URLs
-   ADMIN_SECRET=<long random string>  # shop terminal unlock secret
-   NEXT_PUBLIC_UPI_ID=yourshop@okhdfc
-   PAYMENTS_MODE=live               # only PSP webhook / operator can confirm
-   PAYMENTS_WEBHOOK_SECRET=<shared secret sent as x-velox-webhook>
-   ```
-4. Restart and check **`/api/healthz`** — it reports `mode`, `productionReady`, and a `problems` list. Ship only when `productionReady: true`.
-5. Uploads now go to the private bucket; the operator prints via 60-second signed URLs. Customers reach the site over your host's HTTPS domain (required for geolocation + UPI intents).
+## Customer features
 
-**Deploy:** `vercel.json` is included (Next.js, Mumbai region). Set the env vars above in Vercel → Settings → Environment Variables, deploy, then verify `/api/healthz`.
+- Upload **PDF, PNG or JPEG**; export Word and other documents to PDF first.
+- Up to **20 files**, **4 MB combined**, **2,000 PDF pages per file**, and **100 copies** per file. The combined request cap leaves room for multipart metadata within the hosting function's request limit.
+- The server reads the actual file, counts PDF pages, validates page ranges and print options, and recomputes every charge. Client-provided page counts and prices are ignored.
+- Choose B&W/colour, single/double sided, paper, orientation, copies, page selections and finishing.
+- Pickup and delivery both require an active shop that is not closed. Delivery captures the address; the shop arranges delivery.
+- Location permission is optional. HTTPS or localhost is required for browser location, and manual shop selection remains available.
+- Save a private pass with order number, QR code and four-digit PIN. Recent orders are available on the same device.
+- Recover a pass on another device using **order number + phone number + PIN**. Recovery rotates the access credential, so older saved sessions must recover again.
+- The customer sees pending, paid, printing, ready and collected status, with periodic updates.
+- Share an order summary through WhatsApp without disclosing the pickup PIN. Support links appear only when a real shop number is configured.
 
-## Instagram link
+Keep the pickup PIN private. It is both a recovery credential and a handover code. A phone number alone does not reveal orders.
 
-Set `NEXT_PUBLIC_INSTAGRAM_HANDLE=yourshop` (or a full `NEXT_PUBLIC_INSTAGRAM_URL`) and the footer shows a **Follow @yourshop** link. No code change needed; leave it blank to hide the link.
+## Shop operations
 
-## GitHub
+The operator enters ADMIN_SECRET to unlock the terminal. It is held for the current browser session and sent in an authorization header, never in a URL.
 
-This repo is initialised with a first commit. `data/` (SQLite orders + uploaded customer files) and `.env*` are ignored, so no customer data or secrets get pushed. To publish:
+The queue supports:
 
-```bash
-gh auth login                                   # once, on your machine
-gh repo create veloxprint --private --source=. --remote=origin --push
-```
+- Viewing uploaded print specifications and delivery addresses.
+- Downloading private documents for printing, using authenticated downloads or short-lived Storage URLs.
+- Confirming cash or independently verified manual UPI payments.
+- Advancing paid orders from **queued → printing → ready**.
+- Completing handover only after the customer supplies the correct four-digit PIN.
+- Seeing confirmed deletion, or retrying a deletion that remains pending.
+- Editing the rate card, GST percentage, shop names, addresses, coordinates, wait times, availability and active status.
 
-Then connect the repo to Vercel for automatic deploys on every push.
+The operator applies the displayed print specifications in the printer dialog. The application does not silently send jobs to a physical printer or dispatch a delivery service.
 
-## Architecture
+Operator API responses omit the customer's PIN and internal storage paths. Three incorrect handover codes trigger a 15-minute lockout. Recovery has its own five-attempt lockout.
 
-```
-src/
-├── app/
-│   ├── page.tsx                        # Customer Instant Print Builder
-│   ├── order/[orderNumber]/page.tsx    # Pickup Pass + live status (server shell)
-│   │   └── OrderClient.tsx             # Realtime client, QR, PIN, UPI step
-│   ├── admin/queue/page.tsx            # Operator queue + rate manager
-│   └── api/
-│       ├── orders/create/route.ts      # multipart upload → number + PIN + server price
-│       ├── orders/verify-upi/route.ts  # payment confirm / webhook entry point
-│       ├── orders/status/route.ts      # operator queue transitions
-│       ├── orders/purge/route.ts       # collected → Storage delete + is_file_purged
-│       ├── orders/route.ts             # list / fetch one (by id or order number)
-│       ├── files/[itemId]/route.ts     # signed URL (Supabase) or stream (local)
-│       ├── hubs/route.ts               # hubs + OPEN/BUSY/CLOSED
-│       └── rates/route.ts              # rate card read/write
-├── lib/
-│   ├── supabase/client.ts              # createBrowserClient (Realtime)
-│   ├── supabase/server.ts              # createServerClient + service-role client
-│   ├── server/repository.ts            # Supabase ⇄ local dual-mode data layer
-│   ├── server/{db,orders}.ts           # local SQLite fallback
-│   ├── pdfParser.ts                    # page count, range validation, pdfjs thumbnails
-│   └── pricing.ts                      # deterministic bill engine (shared client+server)
-└── types/print.ts                      # strict domain types (single source of truth)
-```
+## Payments
 
-**Security model**
-- Prices are **recomputed server-side** in `createOrderDb`; client math is never trusted.
-- Order numbers (`VLX-#####`) and 4-digit PINs are generated server-side.
-- Uploads use the service-role client; the bucket is private, files are read via signed URLs.
-- Payment confirmation: `PAYMENTS_MODE=live` rejects browser "I've paid" confirms. Only the PSP webhook (`x-velox-webhook` = `PAYMENTS_WEBHOOK_SECRET`) or the operator (`x-velox-admin` = `ADMIN_SECRET`, cash at counter) can mark an order paid. Wire your PSP's signature verification in `verify-upi/route.ts`.
-- Operator APIs (`status`, `purge`, `rates` PUT, `hubs` PATCH) require `x-velox-admin` in production and **fail closed** if `ADMIN_SECRET` is unset. The Shop Queue shows a lock screen to enter it once. For multi-staff shops, upgrade to Supabase Auth + role claim.
-- Purge is enforced in three places: handover (`/api/orders/purge`), on `collected` status, and the 15-minute pg_cron sweep.
+### Counter payment and manual UPI
 
-## Verified end-to-end (local backend)
+~~~dotenv
+PAYMENTS_PROVIDER=manual
+NEXT_PUBLIC_UPI_ID=
+~~~
 
-`POST /api/orders/create` → `VLX-14621`, PIN `3597`, total **₹78** (3 billable × 2 copies × ₹8 duplex colour + ₹30 spiral) — matches the engine exactly. Then `verify-upi` → `paid`, `status` → `printing` → `ready`, `purge` → `collected`, `is_file_purged: true`, file download **404**.
+A blank VPA hides direct UPI options. If a real merchant VPA is configured, the customer can scan its QR or open a UPI app. The shop must check the bank/merchant transaction before confirming the order. A customer click never marks an order paid. Direct UPI instructions appear only in manual mode; Razorpay mode uses the methods enabled for the merchant's Checkout account. Counter payment remains available in either mode.
 
-## Pricing (editable in the operator dashboard)
+### Verified Razorpay Checkout
 
-B&W ₹2 single / ₹1.50 duplex · Colour ₹10 single / ₹8 duplex · A3 ×2 · Glossy ₹25/page · Spiral ₹30 · Soft ₹50 · Lamination ₹20/sheet · Delivery ₹40 · GST toggle.
+~~~dotenv
+PAYMENTS_PROVIDER=razorpay
+PAYMENTS_MODE=test
+RAZORPAY_KEY_ID=
+RAZORPAY_KEY_SECRET=
+RAZORPAY_WEBHOOK_SECRET=
+~~~
 
-## Tests
+Use an isolated staging deployment/database and matching test credentials first. All five Razorpay settings above are required for the online payment option. In the merchant dashboard:
 
-```bash
-npx vitest run   # pricing engine + page-range parser
-```
+1. Generate test API keys, set PAYMENTS_MODE=test, and copy the matching rzp_test_ key ID and its API key secret into the server environment.
+2. Enable automatic payment capture. This application checks for captured payments; it does not call the manual-capture API.
+3. In **Test mode**, add the public HTTPS URL https://YOUR_STAGING_DOMAIN/api/payments/webhook. It must be reachable without a deployment login. Select **payment.captured** and **order.paid**, enable the webhook, and provide an alert email for delivery failures.
+4. Choose a separate random webhook secret of at least 16 characters and put the exact same value in the webhook configuration and RAZORPAY_WEBHOOK_SECRET. This is separate from RAZORPAY_KEY_SECRET. Deploy the settings, complete a provider test payment, and verify both the app's paid status and successful webhook delivery. Also check **Check payment status** after closing Checkout before its callback finishes.
+5. For real payments, complete the merchant account's live activation, set PAYMENTS_MODE=live with the matching rzp_live_ API key pair, and configure a **Live-mode** webhook for https://YOUR_DOMAIN/api/payments/webhook with its matching secret and the same events. Confirm live automatic capture, then redeploy.
+6. Create a fresh order and verify the live payment/capture flow and merchant settlement details before accepting customer orders. Test-mode transactions do not move real money, and test provider order IDs cannot be reused with live keys. Keep staging orders out of the production shop queue.
+
+See Razorpay's [Standard Checkout integration steps](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/) and [webhook setup instructions](https://razorpay.com/docs/webhooks/setup-edit-payments/) for the provider dashboard settings.
+
+The server creates a provider order from the saved INR amount in paise. It verifies Checkout and webhook HMAC signatures, then retrieves provider records and requires matching order, amount, INR currency, fully paid order and captured payment. Authorized-only, partial, mismatched or refunded payments cannot satisfy the confirmation checks.
+
+Provider-order binding, payment IDs and webhook events are stored atomically. Replayed callbacks do not regress print status. A **Check payment status** action recovers missed browser callbacks.
+
+Endpoint reference:
+
+| Route | Purpose |
+| --- | --- |
+| GET /api/payments/config | Public payment options, with no secrets |
+| POST /api/payments/create | Create or reuse Checkout for an authorized order |
+| POST /api/payments/verify | Verify Checkout signature and captured payment |
+| POST /api/payments/reconcile | Recover a missed callback |
+| POST /api/payments/webhook | Signed provider event processing |
+| POST /api/orders/verify-upi | Operator-only manual payment confirmation |
+
+Razorpay account approval, supported payment methods, live credentials and merchant settlement are controlled by the payment provider. The online flow supports INR orders of at least ₹1; smaller totals use operator confirmation. Automated provider tests in this repository use simulated responses; they do not certify an owner's live account. The health endpoint checks payment configuration, not the validity of credentials against Razorpay or live webhook delivery.
+
+Refunds are handled in the merchant dashboard. The app rejects an already-refunded payment during confirmation, but it does not initiate refunds or automatically change a previously paid order when a later refund occurs.
+
+## Production deployment on Vercel
+
+### 1. Database and private storage
+
+Create or choose the correct Supabase project.
+
+For a **new database**, run both migrations in filename order using Supabase SQL Editor with database-owner privileges:
+
+1. supabase/migrations/001_schema.sql
+2. supabase/migrations/20261215034643_secure_orders_and_payments.sql
+
+For an **existing VeloxPrint database with 001 already applied**, run only the new migration. It preserves existing orders and documents, adds private-order access and atomic mutation functions, and removes policies that incorrectly treated every authenticated Supabase user as staff.
+
+The print-documents bucket is created by the first migration and must remain private. Privileged database operations use a server-only service-role client. Browser clients have no direct read access to orders, items, payment events or request-limit records. The new cleanup flow does not require enabling pg_cron; it uses the authenticated HTTP job described below.
+
+Existing orders can be recovered through their original number, phone and PIN. Never rerun only the original migration after applying the security migration, because it includes obsolete policies.
+
+### 2. Hosting environment
+
+Copy the variable names from .env.example into the hosting dashboard:
+
+| Variable | Needed for |
+| --- | --- |
+| NEXT_PUBLIC_SUPABASE_URL | Supabase project URL |
+| NEXT_PUBLIC_SUPABASE_ANON_KEY | Project's public client key |
+| SUPABASE_SERVICE_ROLE_KEY | Server-only database and Storage operations |
+| ADMIN_SECRET | Random operator key, minimum 32 characters |
+| CRON_SECRET | Random cleanup key, minimum 32 characters |
+| PAYMENTS_PROVIDER | manual or razorpay |
+| PAYMENTS_MODE | test or live when Razorpay is used |
+| RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET | Razorpay Checkout |
+| RAZORPAY_WEBHOOK_SECRET | Signed Razorpay events |
+| NEXT_PUBLIC_UPI_ID | Optional manually verified merchant UPI |
+| NEXT_PUBLIC_SHOP_WHATSAPP | Optional real customer-support number |
+| NEXT_PUBLIC_INSTAGRAM_HANDLE or NEXT_PUBLIC_INSTAGRAM_URL | Optional shop profile link |
+
+Never put the service role or payment secrets in NEXT_PUBLIC_ variables, Git, screenshots or frontend code.
+
+Partial Supabase configuration fails closed. The app refuses to use SQLite on Vercel, where local files cannot provide persistent multi-instance storage.
+
+### 3. Real shops and prices
+
+Deploy, unlock /admin/queue, and replace/deactivate the demo hubs. Enter the actual shop name, address and coordinates, confirm the rate card and configure any GST before sharing the site.
+
+### 4. Physical file deletion
+
+Collection immediately blocks new document downloads through the application and attempts Storage/file deletion. Previously issued Storage URLs expire after 60 seconds; if physical deletion fails, an already issued URL may remain usable until it expires. A failed deletion remains pending rather than being reported as successful.
+
+vercel.json includes a **daily 03:00 UTC** retry job at /api/cron/purge. Vercel sends CRON_SECRET as the Bearer authorization token. Each run retries up to 100 collected orders with pending files. Each order is attempted independently so a failed object cannot block later orders in that batch. The response reports purgedOrders and failedOrders, and returns HTTP 503 if a deletion remains unsuccessful. The terminal also exposes a retry action.
+
+For more frequent retries, change the cron schedule to a frequency supported by the hosting plan. The old SQL-only purge and its known pg_cron schedule are disabled by the migration: deleting Storage metadata directly is not physical file deletion.
+
+After successful cleanup, original documents are removed from the active Storage bucket or local upload directory. Order metadata remains available for receipts. Configure backups, object versioning and retention to match your shop's promised deletion policy; the application does not erase external backup copies.
+
+### 5. Readiness and live acceptance
+
+Open /api/healthz. It checks the actual database schema, Storage bucket privacy, shop availability, and required configuration. It reports productionReady:false for incomplete setup, sample production shops, test-only Razorpay configuration or unavailable storage.
+
+A green health response is a configuration/database check. Before taking real orders, also verify a deployed test upload, payment, authenticated printing, PIN handover and actual deletion. The site needs HTTPS for location and UPI/browser capabilities.
+
+## Self-hosted production
+
+Use the same application on a single persistent server with:
+
+~~~dotenv
+VELOX_DATA_DIR=/absolute/path/on/persistent/disk
+ADMIN_SECRET=
+CRON_SECRET=
+PAYMENTS_PROVIDER=manual
+~~~
+
+Run npm run build and npm start behind an HTTPS reverse proxy. Configure the proxy to overwrite client-IP headers used for rate limits, rather than trusting arbitrary incoming headers. Back up and permission the persistent data directory appropriately. Schedule authenticated GET requests to /api/cron/purge for deletion retries.
+
+New production databases do not seed demo shops. Create the real hub in the unlocked dashboard.
+
+SQLite is suitable only for a single shared persistent filesystem. Use Supabase for serverless or multi-instance deployment.
+
+## Pricing rules
+
+Print rates are per selected document page, multiplied by copies. Duplex selects the configured duplex rate. Spiral and soft binding are charged **per copy**; lamination is charged per selected page and copy.
+
+Each document total rounds to paise before it is stored. The bill sums those same rounded document totals, applies configured GST to the subtotal, and adds the configured delivery fee. Clients cannot opt out of configured GST.
+
+Example with default rates: three colour duplex pages × two copies × ₹8 = ₹48; two spiral bindings × ₹30 = ₹60; total **₹108**.
+
+A decimal-rate regression is covered: two separate one-page A3 files priced at ₹1.01 × 1.5 each become ₹1.52 + ₹1.52 = **₹3.04**, consistently in both storage backends and Checkout.
+
+## Verification
+
+~~~bash
+npm run check          # ESLint, generated Next route types, TypeScript and Vitest
+npm run build          # optimized Next.js production build
+npx playwright install --with-deps chromium
+npm run test:e2e       # real HTTP workflow plus desktop/mobile browser journeys
+~~~
+
+Unit and integration coverage includes:
+
+- Real PDF parsing, upload limits, print option/range validation and server price derivation.
+- Customer capability boundaries, recovery, operator authorization and persistent request limits.
+- SQLite transactions, rollback, payment uniqueness/replay, PIN lockouts and deletion failures.
+- Both SQL migrations running in an isolated PostgreSQL-compatible WASM runtime, including restricted RPC privileges.
+- Razorpay signature, amount, currency, capture, refund, binding and replay checks.
+- Complete local production-server order/payment/printing/handover/deletion flow.
+
+Browser tests start a dedicated local production server on port 3100, with isolated .e2e-data and test-only secrets. They do not connect to a live Supabase project or payment account. If using an existing Chromium, set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH to its executable.
+
+GitHub Actions runs the checks, production build and browser suite on pull requests and pushes to main.
+
+## Implementation notes
+
+- Next.js 16 App Router, TypeScript, Tailwind CSS, React, Framer Motion.
+- Local SQLite or Supabase Postgres and private Storage behind one repository layer.
+- No client-side privileges for order data. Every customer order request carries its random capability; every operator request carries the shop key.
+- A rate limit is a durable database operation, not an in-memory counter that resets per server instance.
+- PDF.js worker files are copied from the installed dependency during install/build to prevent worker/version mismatches.
+- Error responses avoid returning credentials, database internals or file storage paths.
+

@@ -1,24 +1,21 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { getOrderDb, setOrderStatusDb } from "@/lib/server/repository";
 import { isOperatorAuthorized } from "@/lib/server/guard";
+import { apiError, json, presentOrder, readJson } from "@/lib/server/http";
 import type { OrderStatus } from "@/types/print";
 
-const VALID: OrderStatus[] = ["queued", "printing", "ready", "collected"];
-
-/** PATCH /api/orders/status — operator advances the queue (admin-secret gated in production). */
 export async function PATCH(req: NextRequest) {
-  if (!isOperatorAuthorized(req))
-    return NextResponse.json({ error: "Operator authorization required (x-velox-admin header)." }, { status: 401 });
-  const body = await req.json().catch(() => null);
-  if (!body?.orderId || !VALID.includes(body?.status))
-    return NextResponse.json({ error: "orderId and a valid status required" }, { status: 400 });
-
-  const order = await getOrderDb(String(body.orderId));
-  if (!order) return NextResponse.json({ error: "Order not found" }, { status: 404 });
-  if (body.status !== "queued" && order.paymentStatus !== "paid")
-    return NextResponse.json({ error: "Order must be paid before queueing" }, { status: 409 });
-
-  await setOrderStatusDb(order.id, body.status);
-  const updated = await getOrderDb(order.id);
-  return NextResponse.json(updated, { headers: { "Cache-Control": "no-store" } });
+  try {
+    if (!isOperatorAuthorized(req)) return json({ error: "Unlock the shop terminal first." }, 401);
+    const body = await readJson(req);
+    if (typeof body.orderId !== "string" || !["queued", "printing", "ready", "collected"].includes(String(body.status)))
+      return json({ error: "orderId and a valid status are required." }, 400);
+    if (body.status === "collected") return json({ error: "Complete handover with the customer's PIN." }, 409);
+    const order = await getOrderDb(body.orderId);
+    if (!order) return json({ error: "Order not found." }, 404);
+    await setOrderStatusDb(order.id, body.status as OrderStatus);
+    const updated = await getOrderDb(order.id);
+    return updated ? json(presentOrder(updated, true)) : json({ error: "Order not found." }, 404);
+  } catch (error) { return apiError(error); }
 }
+

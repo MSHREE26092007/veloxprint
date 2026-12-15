@@ -1,4 +1,4 @@
-﻿import "server-only";
+import "server-only";
 import Database from "better-sqlite3";
 import fs from "fs";
 import path from "path";
@@ -10,7 +10,10 @@ import path from "path";
  * mirrors these exact tables. The API routes stay the same.
  */
 
-const DATA_DIR = path.join(process.cwd(), "data");
+if (process.env.VERCEL) {
+  throw new Error("Local SQLite storage is not supported on Vercel. Configure Supabase before accepting orders.");
+}
+const DATA_DIR = path.resolve(/*turbopackIgnore: true*/ process.env.VELOX_DATA_DIR || path.join(process.cwd(), "data"));
 const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 export const UPLOADS_DIR = UPLOAD_DIR;
 
@@ -19,6 +22,7 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const db = new Database(path.join(DATA_DIR, "xerox.db"));
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");
+db.pragma("busy_timeout = 5000");
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS print_hubs (
@@ -82,6 +86,38 @@ CREATE TABLE IF NOT EXISTS rate_settings (
 );
 `);
 
+// Existing local databases are upgraded without deleting orders or uploads.
+const extraOrderColumns: Record<string, string> = {
+  access_token_hash: "TEXT",
+  access_attempts: "INTEGER NOT NULL DEFAULT 0",
+  access_locked_until: "TEXT",
+  razorpay_order_id: "TEXT",
+  payment_id: "TEXT",
+  payment_method: "TEXT",
+};
+const existingColumns = new Set((db.prepare("PRAGMA table_info(orders)").all() as { name: string }[]).map(c => c.name));
+for (const [column, definition] of Object.entries(extraOrderColumns)) {
+  if (!existingColumns.has(column)) db.exec(`ALTER TABLE orders ADD COLUMN ${column} ${definition}`);
+}
+db.exec(`
+CREATE UNIQUE INDEX IF NOT EXISTS orders_provider_order_idx ON orders(razorpay_order_id) WHERE razorpay_order_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS orders_payment_id_idx ON orders(payment_id) WHERE payment_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS order_items_order_idx ON order_items(order_id);
+CREATE TABLE IF NOT EXISTS payment_events (
+  event_id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES orders(id),
+  payment_id TEXT NOT NULL,
+  processed_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS request_limits (
+  key TEXT NOT NULL,
+  bucket TEXT NOT NULL,
+  window_start INTEGER NOT NULL,
+  hits INTEGER NOT NULL,
+  PRIMARY KEY(key,bucket)
+);
+`);
+
 // ── migrations for existing databases (idempotent) ──────────────────────────
 const orderCols = db.prepare("PRAGMA table_info(orders)").all() as { name: string }[];
 if (!orderCols.some(c => c.name === "otp_attempts")) db.exec("ALTER TABLE orders ADD COLUMN otp_attempts INTEGER NOT NULL DEFAULT 0");
@@ -93,22 +129,14 @@ if (!hubCols.some(c => c.name === "latitude")) db.exec("ALTER TABLE print_hubs A
 if (!hubCols.some(c => c.name === "longitude")) db.exec("ALTER TABLE print_hubs ADD COLUMN longitude REAL");
 
 const hubCount = db.prepare("SELECT COUNT(*) c FROM print_hubs").get() as { c: number };
-if (!hubCount.c) {
-  const ins = db.prepare("INSERT INTO print_hubs (id,name,address,avg_wait_mins,store_status) VALUES (?,?,?,?,?)");
-  ins.run("hub-1", "Campus Gate Hub", "Main Campus Gate, College Road", 10, "open");
-  ins.run("hub-2", "Central Library Kiosk", "Central Library, Ground Floor", 15, "open");
-  ins.run("hub-3", "Market Square Express", "Shop 12, Market Square", 8, "busy");
+if (!hubCount.c && (process.env.NODE_ENV !== "production" || process.env.VELOX_SEED_DEMO === "true")) {
+  const ins = db.prepare("INSERT INTO print_hubs (id,name,address,avg_wait_mins,store_status,latitude,longitude) VALUES (?,?,?,?,?,?,?)");
+  ins.run("hub-1", "Campus Gate Hub", "Main Campus Gate, College Road", 10, "open", 28.6315, 77.2170);
+  ins.run("hub-2", "Central Library Kiosk", "Central Library, Ground Floor", 15, "open", 28.6345, 77.2195);
+  ins.run("hub-3", "Market Square Express", "Shop 12, Market Square", 8, "busy", 28.6288, 77.2142);
 }
-
-// Demo coordinates (edit to your real shops): campus-area cluster.
-const demoCoords: [string, number, number][] = [
-  ["hub-1", 28.6315, 77.2170],
-  ["hub-2", 28.6345, 77.2195],
-  ["hub-3", 28.6288, 77.2142],
-];
-const upd = db.prepare("UPDATE print_hubs SET latitude=?, longitude=? WHERE id=? AND latitude IS NULL");
-for (const [id, la, lo] of demoCoords) upd.run(la, lo, id);
 
 db.prepare("INSERT OR IGNORE INTO rate_settings (id) VALUES (1)").run();
 
 export default db;
+

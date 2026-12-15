@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 
 export interface UserLocation {
   lat: number;
@@ -17,7 +17,7 @@ export function distanceKm(a: { lat: number; lng: number }, b: { lat: number; ln
   const la1 = (a.lat * Math.PI) / 180;
   const la2 = (b.lat * Math.PI) / 180;
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
+  return 2 * R * Math.asin(Math.sqrt(Math.min(1, Math.max(0, h))));
 }
 
 export function formatDistance(km: number): string {
@@ -29,6 +29,7 @@ export function formatDistance(km: number): string {
 /** Hub shape needed for ranking — kept structural so it works with PrintHub. */
 interface RankableHub {
   id: string;
+  is_active?: boolean;
   store_status: "open" | "busy" | "closed";
   latitude?: number | null;
   longitude?: number | null;
@@ -46,7 +47,7 @@ export function rankHubsByDistance<T extends RankableHub>(
 ): RankedHub<T>[] {
   const measured = hubs.map(hub => ({
     hub,
-    dist: loc && typeof hub.latitude === "number" && typeof hub.longitude === "number"
+    dist: loc && typeof hub.latitude === "number" && Number.isFinite(hub.latitude) && Math.abs(hub.latitude) <= 90 && typeof hub.longitude === "number" && Number.isFinite(hub.longitude) && Math.abs(hub.longitude) <= 180
       ? distanceKm(loc, { lat: hub.latitude, lng: hub.longitude })
       : null,
   }));
@@ -61,8 +62,8 @@ export function rankHubsByDistance<T extends RankableHub>(
 
 /** Nearest hub that is open and has coordinates; falls back to nearest known hub. */
 export function pickNearestHub<T extends RankableHub>(ranked: RankedHub<T>[]): T | null {
-  const known = ranked.filter(r => r.dist !== null);
-  return (known.find(r => r.hub.store_status === "open") ?? known[0] ?? ranked[0])?.hub ?? null;
+  const available = ranked.filter(entry => entry.hub.is_active !== false && entry.hub.store_status !== "closed");
+  return (available.find(entry => entry.hub.store_status === "open" && entry.dist !== null) ?? available.find(entry => entry.dist !== null) ?? available[0])?.hub ?? null;
 }
 
 /** Map a browser GeolocationPositionError to a friendly message. */
@@ -77,24 +78,31 @@ export function locationErrorMessage(code: number): string {
 
 const CACHE_KEY = "velox_location";
 
+function subscribeLocation(listener: () => void) {
+  window.addEventListener("storage", listener);
+  return () => window.removeEventListener("storage", listener);
+}
+function readLocationCache() {
+  try { return localStorage.getItem(CACHE_KEY); } catch { return null; }
+}
+
 /**
  * Browser geolocation with a cached last-known fix + status machine.
  * HTTPS-only by spec; on plain http://localhost it still works.
  */
 export function useGeolocation() {
-  const [loc, setLoc] = useState<UserLocation | null>(null);
+  const [freshLocation, setLoc] = useState<UserLocation | null>(null);
+  const rawCache = useSyncExternalStore(subscribeLocation, readLocationCache, () => null);
+  const cachedLocation = useMemo(() => {
+    try {
+      if (!rawCache) return null;
+      const parsed = JSON.parse(rawCache) as UserLocation;
+      return Number.isFinite(parsed.lat) && Math.abs(parsed.lat) <= 90 && Number.isFinite(parsed.lng) && Math.abs(parsed.lng) <= 180 && Number.isFinite(parsed.accuracy) && parsed.accuracy >= 0 ? parsed : null;
+    } catch { return null; }
+  }, [rawCache]);
+  const loc = freshLocation ?? cachedLocation;
   const [status, setStatus] = useState<LocationStatus>("idle");
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(CACHE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as UserLocation;
-        if (typeof parsed.lat === "number" && typeof parsed.lng === "number") setLoc(parsed);
-      }
-    } catch {}
-  }, []);
 
   const request = useCallback((opts?: { enableHighAccuracy?: boolean }) => {
     if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
@@ -125,3 +133,4 @@ export function useGeolocation() {
 
   return { loc, status, error, request };
 }
+

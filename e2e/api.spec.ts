@@ -1,0 +1,72 @@
+import { test, expect } from "@playwright/test";
+import { ADMIN, CRON, orderMeta, pdfBytes, testHub } from "./helpers";
+
+test("protected order, real server price, payment, print, PIN handover and deletion", async ({ request }) => {
+  const hub = await testHub(request);
+  expect((await request.get("/api/orders")).status()).toBe(401);
+  expect((await request.get("/api/orders?phone=9876543210")).status()).toBe(401);
+  const created = await request.post("/api/orders/create", { multipart: {
+    meta: JSON.stringify(orderMeta(hub.id)), "file_client-1": { name: "test.pdf", mimeType: "application/pdf", buffer: await pdfBytes() },
+  } });
+  expect(created.status(), await created.text()).toBe(201);
+  const order = await created.json();
+  expect(order.totalAmount).toBe(108); // 3 actual pages × 2 copies × ₹8 + 2 spiral bindings × ₹30.
+  expect(order.items[0].detectedPages).toBe(3);
+  expect(order.items[0].billablePages).toBe(3);
+  expect(order.items[0].storagePath).toBeNull();
+  expect(order.accessToken).toHaveLength(43);
+  const customer = { "x-velox-order": order.accessToken };
+  expect((await request.get("/api/orders?id=" + order.id)).status()).toBe(401);
+  expect((await request.get("/api/orders?id=" + order.id, { headers: customer })).status()).toBe(200);
+  expect((await request.get("/api/orders?id=" + order.orderNumber, { headers: customer })).status()).toBe(200);
+  expect((await request.get("/api/files/" + order.items[0].id)).status()).toBe(401);
+  expect((await request.get("/api/files/" + order.items[0].id, { headers: ADMIN })).status()).toBe(200);
+  const queue = await (await request.get("/api/orders", { headers: ADMIN })).json();
+  expect(queue.find((item: { id: string }) => item.id === order.id).pickupPin).toBe("");
+
+  expect((await request.post("/api/orders/verify-upi", { headers: customer, data: { orderId: order.id } })).status()).toBe(401);
+  expect((await request.patch("/api/orders/status", { headers: ADMIN, data: { orderId: order.id, status: "printing" } })).status()).toBe(409);
+  const paid = await request.post("/api/orders/verify-upi", { headers: ADMIN, data: { orderId: order.id, paymentRef: "CASH-COUNTER" } });
+  expect(paid.status(), await paid.text()).toBe(200);
+  expect((await paid.json()).paymentStatus).toBe("paid");
+  expect((await request.patch("/api/orders/status", { headers: ADMIN, data: { orderId: order.id, status: "ready" } })).status()).toBe(409);
+  for (const status of ["printing", "ready"])
+    expect((await request.patch("/api/orders/status", { headers: ADMIN, data: { orderId: order.id, status } })).status()).toBe(200);
+  expect((await request.patch("/api/orders/status", { headers: ADMIN, data: { orderId: order.id, status: "collected" } })).status()).toBe(409);
+  expect((await request.post("/api/orders/purge", { headers: ADMIN, data: { orderId: order.id } })).status()).toBe(409);
+  const badCode = order.pickupPin === "9999" ? "8888" : "9999";
+  expect((await request.post("/api/orders/verify-handover", { headers: ADMIN, data: { orderId: order.id, code: badCode } })).status()).toBe(401);
+  const handover = await request.post("/api/orders/verify-handover", { headers: ADMIN, data: { orderId: order.id, code: order.pickupPin } });
+  expect(handover.status(), await handover.text()).toBe(200);
+  const collected = (await handover.json()).order;
+  expect(collected.orderStatus).toBe("collected");
+  expect(collected.pickupPin).toBe("");
+  expect(collected.items.every((item: { isFilePurged: boolean }) => item.isFilePurged)).toBe(true);
+  expect((await request.get("/api/files/" + order.items[0].id, { headers: ADMIN })).status()).toBe(404);
+
+  const recovered = await request.post("/api/orders/access", { data: { orderNumber: order.orderNumber, phone: "9876543210", pin: order.pickupPin } });
+  expect(recovered.status(), await recovered.text()).toBe(200);
+  const restored = await recovered.json();
+  expect(restored.accessToken).not.toBe(order.accessToken);
+  expect((await request.get("/api/orders?id=" + order.id, { headers: customer })).status()).toBe(401);
+  expect((await request.get("/api/orders?id=" + order.id, { headers: { "x-velox-order": restored.accessToken } })).status()).toBe(200);
+  expect((await request.get("/api/cron/purge")).status()).toBe(401);
+  expect((await request.get("/api/cron/purge", { headers: CRON })).status()).toBe(200);
+});
+
+test("rejects missing documents, bad prices, and closed shops", async ({ request }) => {
+  const hub = await testHub(request);
+  const meta = orderMeta(hub.id);
+  const missing = await request.post("/api/orders/create", { multipart: { meta: JSON.stringify(meta) } });
+  expect(missing.status()).toBe(400);
+  const invalidCopies = { ...meta, items: [{ ...meta.items[0], copies: -2 }] };
+  const invalid = await request.post("/api/orders/create", { multipart: {
+    meta: JSON.stringify(invalidCopies), "file_client-1": { name: "test.pdf", mimeType: "application/pdf", buffer: await pdfBytes() },
+  } });
+  expect(invalid.status()).toBe(400);
+  await request.patch("/api/hubs", { headers: ADMIN, data: { id: hub.id, store_status: "closed" } });
+  const closed = await request.post("/api/orders/create", { multipart: {
+    meta: JSON.stringify(meta), "file_client-1": { name: "test.pdf", mimeType: "application/pdf", buffer: await pdfBytes() },
+  } });
+  expect(closed.status(), await closed.text()).toBe(409);
+});

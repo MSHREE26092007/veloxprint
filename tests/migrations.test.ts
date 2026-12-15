@@ -1,0 +1,165 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+
+/** PostgreSQL itself runs in WASM. These tests never connect to a Supabase project. */
+const db = new PGlite({ extensions: { pgcrypto } });
+const migrationsDir = resolve(process.cwd(), "supabase/migrations");
+const migrationFiles = readdirSync(migrationsDir).filter(name => name.endsWith(".sql")).sort();
+const migrationSql = (name: string) => readFileSync(resolve(migrationsDir, name), "utf8").replace(/^\uFEFF/, "");
+let hubId: string;
+
+async function one<T>(sql: string, parameters: unknown[] = []): Promise<T> {
+  return (await db.query<T>(sql, parameters)).rows[0];
+}
+
+beforeAll(async () => {
+  // Supabase-owned roles and Storage tables are represented with a minimal
+  // fixture. Application tables/functions/policies come from the real migrations.
+  await db.exec(`
+    create role anon;
+    create role authenticated;
+    create role service_role bypassrls;
+    create schema storage;
+    create table storage.buckets (
+      id text primary key, name text, public boolean default false,
+      file_size_limit bigint, allowed_mime_types text[]
+    );
+    create table storage.objects (
+      id uuid primary key default gen_random_uuid(), bucket_id text, name text
+    );
+    create publication supabase_realtime;
+  `);
+  for (const name of migrationFiles) await db.exec(migrationSql(name));
+  await db.exec("set role service_role");
+  hubId = (await one<{ id: string }>("select id from public.print_hubs limit 1")).id;
+}, 30_000);
+
+afterAll(async () => { await db.close(); });
+
+function payload() {
+  const id = randomUUID();
+  return {
+    order: {
+      id, order_number: `VP-${id.slice(0, 8)}`, pickup_pin: "1234", access_token_hash: "a".repeat(64),
+      customer_name: "Migration test", customer_phone: "9876543210", hub_id: hubId,
+      fulfillment_type: "pickup", delivery_address: null, total_amount: 4,
+    },
+    items: [{
+      id: randomUUID(), file_name: "test.pdf", file_storage_path: `${id}/test.pdf`, detected_pages: 2,
+      page_range: "all", billable_pages: 2, color_mode: "bw", sides: "single", paper_type: "A4-75",
+      orientation: "auto", binding: "loose", copies: 1, item_total: 4,
+    }],
+  };
+}
+async function createOrder() {
+  const data = payload();
+  await db.query("select public.velox_create_order($1::jsonb,$2::jsonb)", [JSON.stringify(data.order), JSON.stringify(data.items)]);
+  return data;
+}
+
+// Each scenario uses its own order; no tests depend on a previous scenario's state.
+describe("Supabase migrations and restricted database operations", () => {
+  it("installs schema v2 and restricts all eight RPCs to the service role", async () => {
+    expect((await one<{ version: number }>("select public.velox_schema_version() version")).version).toBe(2);
+    const permissions = await db.query<{ proname: string; anon: boolean; authenticated: boolean; service: boolean }>(`
+      select p.proname,
+        has_function_privilege('anon',p.oid,'EXECUTE') anon,
+        has_function_privilege('authenticated',p.oid,'EXECUTE') authenticated,
+        has_function_privilege('service_role',p.oid,'EXECUTE') service
+      from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+      where n.nspname='public' and p.proname like 'velox_%'
+    `);
+    expect(permissions.rows).toHaveLength(8);
+    for (const permission of permissions.rows) {
+      expect(permission, permission.proname).toMatchObject({ anon: false, authenticated: false, service: true });
+    }
+    expect(await one("select has_table_privilege('authenticated','public.orders','SELECT') auth_orders, has_table_privilege('anon','public.order_items','SELECT') anon_items, has_table_privilege('authenticated','public.print_hubs','UPDATE') auth_hubs"))
+      .toEqual({ auth_orders: false, anon_items: false, auth_hubs: false });
+  });
+
+  it("commits order and items together and rolls back an invalid item", async () => {
+    const data = await createOrder();
+    expect((await one<{ count: number }>("select count(*)::int count from public.order_items where order_id=$1", [data.order.id])).count).toBe(1);
+    const invalid = payload();
+    invalid.items[0].copies = 101;
+    await expect(db.query("select public.velox_create_order($1::jsonb,$2::jsonb)", [JSON.stringify(invalid.order), JSON.stringify(invalid.items)]))
+      .rejects.toThrow("Invalid copy count");
+    expect((await one<{ count: number }>("select count(*)::int count from public.orders where id=$1", [invalid.order.id])).count).toBe(0);
+    expect((await one<{ count: number }>("select count(*)::int count from public.order_items where order_id=$1", [invalid.order.id])).count).toBe(0);
+  });
+
+  it("binds one provider order, deduplicates confirmation and cannot regress fulfilment", async () => {
+    const { order } = await createOrder();
+    const providerOrder = `order_${randomUUID()}`;
+    const payment = `pay_${randomUUID()}`;
+    const event = `event_${randomUUID()}`;
+    await db.query("select public.velox_attach_payment_order($1,$2)", [order.id, providerOrder]);
+    await db.query("select public.velox_attach_payment_order($1,$2)", [order.id, "order_losing_concurrent_request"]);
+    expect((await one<{ razorpay_order_id: string }>("select razorpay_order_id from public.orders where id=$1", [order.id])).razorpay_order_id).toBe(providerOrder);
+    await expect(db.query("select public.velox_set_order_status($1,$2)", [order.id, "printing"])).rejects.toThrow("Payment must be confirmed");
+    await expect(db.query("select public.velox_confirm_payment($1,$2,$3,$4,$5)", [order.id, "order_wrong", payment, "razorpay", event])).rejects.toThrow("different order");
+    await db.query("select public.velox_confirm_payment($1,$2,$3,$4,$5)", [order.id, providerOrder, payment, "razorpay", event]);
+    await db.query("select public.velox_set_order_status($1,$2)", [order.id, "printing"]);
+    await db.query("select public.velox_set_order_status($1,$2)", [order.id, "ready"]);
+    await db.query("select public.velox_confirm_payment($1,$2,$3,$4,$5)", [order.id, providerOrder, payment, "razorpay", event]);
+    expect((await one<{ order_status: string }>("select order_status from public.orders where id=$1", [order.id])).order_status).toBe("ready");
+    expect((await one<{ count: number }>("select count(*)::int count from public.payment_events where event_id=$1", [event])).count).toBe(1);
+    await expect(db.query("select public.velox_set_order_status($1,$2)", [order.id, "collected"])).rejects.toThrow("handover code");
+    await expect(db.query("select public.velox_set_order_status($1,$2)", [order.id, "printing"])).rejects.toThrow("progress");
+
+    const other = await createOrder();
+    await expect(db.query("select public.velox_confirm_payment($1,$2,$3,$4,$5)", [other.order.id, null, payment, "manual", null])).rejects.toThrow();
+    expect((await one<{ payment_status: string }>("select payment_status from public.orders where id=$1", [other.order.id])).payment_status).toBe("pending");
+  });
+
+  it("persists handover lockout and collects only when a paid, ready order has the correct code", async () => {
+    const { order } = await createOrder();
+    await db.query("select public.velox_confirm_payment($1,$2,$3,$4,$5)", [order.id, null, `manual_${randomUUID()}`, "manual", null]);
+    await db.query("select public.velox_set_order_status($1,$2)", [order.id, "printing"]);
+    await db.query("select public.velox_set_order_status($1,$2)", [order.id, "ready"]);
+    for (let i = 0; i < 3; i++) {
+      expect((await one<{ verdict: { ok: boolean } }>("select public.velox_verify_handover($1,$2) verdict", [order.id, "0000"])).verdict.ok).toBe(false);
+    }
+    expect((await one<{ verdict: { reason: string } }>("select public.velox_verify_handover($1,$2) verdict", [order.id, order.pickup_pin])).verdict.reason).toBe("locked");
+    await db.query("update public.orders set otp_locked_until=now()-interval '1 second' where id=$1", [order.id]);
+    expect((await one<{ verdict: { ok: boolean } }>("select public.velox_verify_handover($1,$2) verdict", [order.id, order.pickup_pin])).verdict.ok).toBe(true);
+    expect((await one<{ order_status: string }>("select order_status from public.orders where id=$1", [order.id])).order_status).toBe("collected");
+    // Byte deletion is performed through Storage API, so SQL does not falsely mark it complete.
+    expect((await one<{ is_file_purged: boolean }>("select is_file_purged from public.order_items where order_id=$1", [order.id])).is_file_purged).toBe(false);
+  });
+
+  it("limits recovery attempts and rotates access only after phone and PIN verification", async () => {
+    const { order } = await createOrder();
+    const args = [order.order_number, order.customer_phone, "0000", "b".repeat(64)];
+    for (let i = 0; i < 5; i++) {
+      expect((await one<{ recovered: string | null }>("select public.velox_recover_order_access($1,$2,$3,$4) recovered", args)).recovered).toBeNull();
+    }
+    args[2] = order.pickup_pin;
+    expect((await one<{ recovered: string | null }>("select public.velox_recover_order_access($1,$2,$3,$4) recovered", args)).recovered).toBeNull();
+    await db.query("update public.orders set access_locked_until=now()-interval '1 second' where id=$1", [order.id]);
+    expect((await one<{ recovered: string | null }>("select public.velox_recover_order_access($1,$2,$3,$4) recovered", args)).recovered).toBe(order.id);
+    expect((await one<{ access_token_hash: string }>("select access_token_hash from public.orders where id=$1", [order.id])).access_token_hash).toBe("b".repeat(64));
+  });
+
+  it("limits requests with durable database counters", async () => {
+    const key = randomUUID();
+    for (let i = 0; i < 3; i++) {
+      const { verdict } = await one<{ verdict: { allowed: boolean; retryAfter: number } }>("select public.velox_consume_rate_limit($1,$2,$3,$4) verdict", [key, "create", 2, 60_000]);
+      expect(verdict.allowed).toBe(i < 2);
+      if (i === 2) expect(verdict.retryAfter).toBeGreaterThan(0);
+    }
+  });
+
+  it("can reapply the upgrade without deleting existing orders", async () => {
+    const { order } = await createOrder();
+    await db.exec("reset role");
+    try {
+      for (const name of migrationFiles.filter(name => name !== "001_schema.sql")) await db.exec(migrationSql(name));
+    } finally { await db.exec("set role service_role"); }
+    expect((await one<{ id: string }>("select id from public.orders where id=$1", [order.id])).id).toBe(order.id);
+  });
+});

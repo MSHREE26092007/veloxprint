@@ -4,6 +4,14 @@ const nextConfig: NextConfig = {
   /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  async headers() {
+    return [{ source: "/:path*", headers: [
+      { key: "X-Content-Type-Options", value: "nosniff" },
+      { key: "X-Frame-Options", value: "DENY" },
+      { key: "Referrer-Policy", value: "same-origin" },
+      { key: "Permissions-Policy", value: "geolocation=(self), camera=(), microphone=()" },
+    ] }];
+  },
   turbopack: {
     rules: {
       "*.css": {
@@ -15,3 +23,4 @@ const nextConfig: NextConfig = {
 };
 
 export default nextConfig;
+

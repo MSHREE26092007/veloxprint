@@ -1,4 +1,4 @@
-﻿/** Dynamic pricing engine — mirrors public.rate_settings in Supabase. */
+/** Dynamic pricing engine — mirrors public.rate_settings in Supabase. */
 
 export type ColorMode = "bw" | "color";
 export type Sides = "single" | "double";
@@ -51,8 +51,8 @@ export const BINDING_LABELS: Record<Binding, string> = {
 
 export function bindingFee(b: Binding, billablePages: number, copies: number, r: Rates = DEFAULT_RATES): number {
   switch (b) {
-    case "spiral": return r.bindingSpiral;
-    case "soft": return r.bindingSoft;
+    case "spiral": return r.bindingSpiral * copies;
+    case "soft": return r.bindingSoft * copies;
     case "lamination": return r.laminationPerSheet * billablePages * copies;
     default: return 0; // loose / staple free
   }
@@ -76,10 +76,21 @@ export interface ItemSpec {
   billablePages: number;
 }
 
-export function itemTotal(spec: ItemSpec, r: Rates = DEFAULT_RATES): number {
+/** Round each stored line once to integer paise before summing an order. */
+function toPaise(amount: number): number {
+  // Correct binary floating-point noise at half-paise boundaries.
+  return Math.round((amount + Number.EPSILON * Math.max(1, Math.abs(amount))) * 100);
+}
+
+function itemAmounts(spec: ItemSpec, rates: Rates): { totalPaise: number; bindingPaise: number } {
   const pages = Math.max(0, spec.billablePages) * Math.max(1, spec.copies);
-  return pages * ratePerPage(spec.colorMode, spec.sides, spec.paperType, r)
-       + bindingFee(spec.binding, spec.billablePages, spec.copies, r);
+  const finishing = bindingFee(spec.binding, spec.billablePages, spec.copies, rates);
+  const printing = pages * ratePerPage(spec.colorMode, spec.sides, spec.paperType, rates);
+  return { totalPaise: toPaise(printing + finishing), bindingPaise: toPaise(finishing) };
+}
+
+export function itemTotal(spec: ItemSpec, rates: Rates = DEFAULT_RATES): number {
+  return itemAmounts(spec, rates).totalPaise / 100;
 }
 
 export interface Bill {
@@ -90,46 +101,49 @@ export interface Bill {
   total: number;
 }
 
-export function computeBill(items: ItemSpec[], fulfillment: "pickup" | "delivery", applyGst: boolean, r: Rates = DEFAULT_RATES): Bill {
-  const pagesSubtotal = items.reduce(
-    (s, i) => s + i.billablePages * i.copies * ratePerPage(i.colorMode, i.sides, i.paperType, r), 0);
-  const bindingTotal = items.reduce(
-    (s, i) => s + bindingFee(i.binding, i.billablePages, i.copies, r), 0);
-  const deliveryFee = fulfillment === "delivery" && items.length ? r.deliveryFee : 0;
-  const subtotal = pagesSubtotal + bindingTotal;
-  const gst = applyGst ? +(subtotal * r.gstPercent / 100).toFixed(2) : 0;
-  return { subtotal, bindingTotal, deliveryFee, gst, total: +(subtotal + deliveryFee + gst).toFixed(2) };
+export function computeBill(items: ItemSpec[], fulfillment: "pickup" | "delivery", applyGst: boolean, rates: Rates = DEFAULT_RATES): Bill {
+  const lines = items.map(item => itemAmounts(item, rates));
+  const subtotalPaise = lines.reduce((sum, line) => sum + line.totalPaise, 0);
+  const bindingPaise = lines.reduce((sum, line) => sum + line.bindingPaise, 0);
+  const deliveryPaise = fulfillment === "delivery" && items.length ? toPaise(rates.deliveryFee) : 0;
+  const gstPaise = applyGst ? toPaise(subtotalPaise / 100 * rates.gstPercent / 100) : 0;
+  return {
+    subtotal: subtotalPaise / 100,
+    bindingTotal: bindingPaise / 100,
+    deliveryFee: deliveryPaise / 100,
+    gst: gstPaise / 100,
+    total: (subtotalPaise + deliveryPaise + gstPaise) / 100,
+  };
 }
 
-/** Parse "1-5, 8, 12-15" against total pages â†’ sorted unique billable pages. */
+/** Parse a page selection; reject missing or out-of-range pages instead of silently truncating. */
 export function parsePageRange(range: string, totalPages: number): number[] | null {
-  const t = (range ?? "").trim().toLowerCase();
-  if (!t || t === "all") return Array.from({ length: totalPages }, (_, i) => i + 1);
-  const out = new Set<number>();
-  for (const part of t.split(",")) {
-    const p = part.trim();
-    if (!p) continue;
-    const m = p.match(/^(\d+)(?:\s*-\s*(\d+))?$/);
-    if (!m) return null;
-    let a = parseInt(m[1], 10);
-    let b = m[2] ? parseInt(m[2], 10) : a;
-    if (a > b) [a, b] = [b, a];
-    a = Math.max(1, a); b = Math.min(totalPages, b);
-    for (let i = a; i <= b; i++) out.add(i);
+  if (!Number.isSafeInteger(totalPages) || totalPages < 1 || totalPages > 10_000) return null;
+  if (typeof range !== "string" || range.length > 10_000) return null;
+  const text = range.trim().toLowerCase();
+  if (!text || text === "all") return Array.from({ length: totalPages }, (_, index) => index + 1);
+  const pages = new Set<number>();
+  for (const part of text.split(",")) {
+    const match = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    if (!match) return null;
+    const first = Number(match[1]), last = match[2] ? Number(match[2]) : first;
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last > totalPages || first > last) return null;
+    for (let page = first; page <= last; page++) pages.add(page);
   }
-  return out.size ? [...out].sort((x, y) => x - y) : null;
+  return pages.size ? [...pages].sort((a, b) => a - b) : null;
 }
 
 export const inr = (n: number) =>
   "₹" + n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-/** Whole-rupee label for buttons/chips, e.g. "₹56". */
-export const inrShort = (n: number) => "₹" + Math.round(n).toLocaleString("en-IN");
+/** Compact label preserves paise so checkout never rounds away a charge. */
+export const inrShort = (n: number) => "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 
 /** UPI deep-link intent. `payee` comes from NEXT_PUBLIC_UPI_ID. */
 export function upiIntent(amount: number, note: string, payee?: string): string {
+  if (!payee) return "";
   const params = new URLSearchParams({
-    pa: payee || "print@upi",
+    pa: payee,
     pn: "VeloxPrint",
     am: amount.toFixed(2),
     cu: "INR",
@@ -145,3 +159,4 @@ export function makeOrderNumber(): string {
 export function makePin(): string {
   return String(Math.floor(1000 + Math.random() * 9000));
 }
+

@@ -1,57 +1,53 @@
-﻿"use client";
-import { useEffect, useState } from "react";
+"use client";
+import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { ChevronDown, MapPin, Check, Printer, Ticket, Store, LifeBuoy } from "lucide-react";
-import { fetchHubs, fetchOrders, type Hub } from "@/lib/api";
+import { fetchHubs, fetchOrders, getAdminSecret, savedOrderAccess, type Hub } from "@/lib/api";
 
 /* One shared poll for the whole header (hubs + queue counters). */
-let cache: { hubs: Hub[]; pending: number; activeOrder: string | null } = { hubs: [], pending: 0, activeOrder: null };
-const listeners = new Set<(d: typeof cache) => void>();
+const initialHeader: { hubs: Hub[]; pending: number; activeOrder: string | null; selectedHubId: string | null } = { hubs: [], pending: 0, activeOrder: null, selectedHubId: null };
+let cache = initialHeader;
+const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
 
 async function refresh() {
   try {
-    const [h, o] = await Promise.all([fetchHubs(), fetchOrders()]);
-    const saved = typeof window !== "undefined" ? localStorage.getItem("velox_last_order") : null;
-    const live = o.find(x => x.orderStatus !== "collected");
-    cache = {
-      hubs: h,
-      pending: o.filter(x => x.paymentStatus === "paid" && x.orderStatus !== "collected").length,
-      activeOrder: saved ?? live?.orderNumber ?? null,
-    };
-    listeners.forEach(fn => fn(cache));
-  } catch {}
+    const hubs = await fetchHubs();
+    let pending = 0;
+    if (getAdminSecret()) {
+      try { pending = (await fetchOrders()).filter(order => order.paymentStatus === "paid" && order.orderStatus !== "collected").length; } catch { /* Locked terminals do not expose queue information. */ }
+    }
+    let selectedHubId: string | null = null;
+    try { selectedHubId = localStorage.getItem("velox_hub"); } catch { /* Optional preference. */ }
+    cache = { hubs, pending, activeOrder: savedOrderAccess()[0]?.orderNumber ?? null, selectedHubId };
+    listeners.forEach(listener => listener());
+  } catch { /* The builder displays actionable availability errors. */ }
 }
 
+function subscribeHeader(listener: () => void) {
+  listeners.add(listener);
+  if (!timer) {
+    void refresh(); timer = setInterval(refresh, 5000);
+    window.addEventListener("velox-orders-changed", refresh);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size && timer) { clearInterval(timer); timer = null; window.removeEventListener("velox-orders-changed", refresh); }
+  };
+}
 function useHeaderData() {
-  const [data, setData] = useState(cache);
-  useEffect(() => {
-    listeners.add(setData);
-    if (!timer) {
-      refresh();
-      timer = setInterval(refresh, 5000);
-    } else {
-      setData(cache);
-    }
-    return () => { listeners.delete(setData); };
-  }, []);
-  return data;
+  return useSyncExternalStore(subscribeHeader, () => cache, () => initialHeader);
 }
 
 /** Hub status pill with switcher dropdown. */
 export function HubPill() {
-  const { hubs } = useHeaderData();
+  const { hubs, selectedHubId } = useHeaderData();
   const [open, setOpen] = useState(false);
   const [hubId, setHubId] = useState<string | null>(null);
 
-  useEffect(() => {
-    const saved = localStorage.getItem("velox_hub");
-    if (saved) setHubId(saved);
-  }, []);
-
-  const shown = hubs.find(h => h.id === hubId) ?? hubs.find(h => h.store_status === "open") ?? hubs[0] ?? null;
+  const shown = hubs.find(h => h.id === (hubId ?? selectedHubId)) ?? hubs.find(h => h.store_status === "open") ?? hubs[0] ?? null;
   const dot = !shown ? "bg-slate-400" : shown.store_status === "open" ? "bg-emerald-500" : shown.store_status === "busy" ? "bg-amber-500" : "bg-red-500";
 
   return (
@@ -63,7 +59,7 @@ export function HubPill() {
           {shown?.store_status === "open" && <span className={`absolute size-2 rounded-full dot-ping ${dot}`} />}
         </span>
         <span className="truncate">
-          {shown ? <>{shown.name} <span className="text-slate-400">•</span> ~{shown.avg_wait_mins} min</> : "Loading hubs…"}
+          {shown ? <>{shown.name} <span className="text-slate-400">•</span> ~{shown.avg_wait_mins} min</> : "Print hub"}
         </span>
         <ChevronDown className={`size-3.5 text-slate-400 transition shrink-0 ${open ? "rotate-180" : ""}`} />
       </button>
@@ -75,7 +71,7 @@ export function HubPill() {
               className="absolute left-0 sm:right-0 sm:left-auto z-40 top-[calc(100%+6px)] w-[272px] rounded-2xl border border-[#E2E8F0] bg-white shadow-xl shadow-slate-200/70 p-1.5 space-y-0.5">
               {hubs.map(h => (
                 <li key={h.id}>
-                  <button type="button" onClick={() => { setHubId(h.id); setOpen(false); localStorage.setItem("velox_hub", h.id); }}
+                  <button type="button" disabled={!h.is_active || h.store_status === "closed"} onClick={() => { setHubId(h.id); setOpen(false); try { localStorage.setItem("velox_hub", h.id); } catch {} window.dispatchEvent(new CustomEvent("velox-hub-changed", { detail: h.id })); }}
                     className={`w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm hover:bg-slate-50 ${shown?.id === h.id ? "bg-indigo-50" : ""}`}>
                     <MapPin className="size-4 text-slate-400 shrink-0" />
                     <span className="flex-1 min-w-0">
@@ -91,7 +87,7 @@ export function HubPill() {
                   </button>
                 </li>
               ))}
-              {!hubs.length && <li className="px-3 py-2 text-xs text-slate-500">Loading hubs…</li>}
+              {!hubs.length && <li className="px-3 py-2 text-xs text-slate-500">No print hubs are available yet.</li>}
             </motion.ul>
           </>
         )}
@@ -107,7 +103,7 @@ export function ViewTabs() {
   const onOrder = pathname.startsWith("/order/");
   const tabs = [
     { href: "/", label: "Order Print", short: "Print", icon: Printer, active: pathname === "/" },
-    { href: activeOrder ? `/order/${encodeURIComponent(activeOrder)}` : "/", label: "Pickup Pass", short: "Pass", icon: Ticket, active: onOrder, live: Boolean(activeOrder) },
+    { href: activeOrder ? `/order/${encodeURIComponent(activeOrder)}` : "/track", label: "Pickup Pass", short: "Pass", icon: Ticket, active: onOrder, live: Boolean(activeOrder) },
     { href: "/admin/queue", label: "Shop Queue", short: "Queue", icon: Store, active: pathname.startsWith("/admin"), badge: pending },
     { href: "/help", label: "Help · Track", short: "Help", icon: LifeBuoy, active: pathname.startsWith("/help") || pathname.startsWith("/track") },
   ];
@@ -135,3 +131,4 @@ export function ViewTabs() {
     </nav>
   );
 }
+

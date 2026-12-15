@@ -53,6 +53,10 @@ export interface Order {
   totalAmount: number;
   paymentStatus: PaymentStatus;
   paymentRef: string | null;
+  /** Provider identifiers are never accepted as proof of payment by themselves. */
+  razorpayOrderId?: string | null;
+  paymentId?: string | null;
+  paymentMethod?: "razorpay" | "manual" | null;
   orderStatus: OrderStatus;
   createdAt: string;
   items: OrderItem[];
@@ -88,3 +92,4 @@ export const STATUS_FLOW: { key: OrderStatus; label: string }[] = [
   { key: "ready", label: "Ready for Pickup" },
   { key: "collected", label: "Collected · Files Purged" },
 ];
+

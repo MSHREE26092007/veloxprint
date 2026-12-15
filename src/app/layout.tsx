@@ -1,4 +1,5 @@
-﻿import type { Metadata } from "next";
+import type { Metadata } from "next";
+import Link from "next/link";
 import { Inter, Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import { Printer, ShieldCheck } from "lucide-react";
 import { HubPill, ViewTabs } from "@/components/TopNav";
@@ -28,7 +29,7 @@ const jetbrains = JetBrains_Mono({ variable: "--font-jetbrains", subsets: ["lati
 
 export const metadata: Metadata = {
   title: "VeloxPrint — Print in minutes",
-  description: "Upload documents, pay via UPI, pick up in ~10 minutes with a 4-digit PIN. Files auto-deleted 15 minutes after collection.",
+  description: "Upload documents, pay via UPI, pick up in ~10 minutes with a 4-digit PIN. Private document access and secure PIN collection.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -38,12 +39,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <header className="sticky top-0 z-40 bg-white/92 backdrop-blur border-b border-[#E2E8F0]">
           <div className="mx-auto max-w-3xl px-4 py-2 sm:h-14 sm:py-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div className="flex items-center justify-between gap-3 min-w-0">
-              <a href="/" className="flex items-center gap-2 shrink-0">
+              <Link href="/" className="flex items-center gap-2 shrink-0">
                 <span className="grid place-items-center size-8 rounded-[10px] bg-[#4F46E5] text-white shadow-sm shadow-indigo-200">
                   <Printer className="size-4.5" />
                 </span>
                 <span className="font-display font-extrabold text-lg tracking-tight">Velox<span className="text-[#4F46E5]">Print</span></span>
-              </a>
+              </Link>
               <div className="sm:hidden min-w-0"><HubPill /></div>
             </div>
             <div className="flex items-center gap-3 min-w-0">
@@ -60,13 +61,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <div className="flex items-start gap-2 text-xs text-slate-500">
               <ShieldCheck className="size-4 shrink-0 text-[#10B981] mt-0.5" />
               <span>
-                <strong className="text-slate-700">Privacy guarantee:</strong> files are encrypted in storage and
-                <strong className="text-slate-700"> permanently deleted 15 minutes after order completion</strong> (immediately on collection).
+                <strong className="text-slate-700">Your documents stay private.</strong> Only the shop can open them for printing.
+                Files are removed after PIN-verified collection; temporary deletion failures are retried.
               </span>
             </div>
             <nav className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold" aria-label="Footer">
-              <a href="/track" className="text-[#4F46E5] hover:text-[#4338CA]">Track my order</a>
-              <a href="/help" className="text-[#4F46E5] hover:text-[#4338CA]">Help &amp; FAQ</a>
+              <Link href="/track" className="text-[#4F46E5] hover:text-[#4338CA]">Track my order</Link>
+              <Link href="/help" className="text-[#4F46E5] hover:text-[#4338CA]">Help &amp; FAQ</Link>
               {instagramUrl && (
                 <a href={instagramUrl} target="_blank" rel="noreferrer me"
                   className="inline-flex items-center gap-1.5 text-[#4F46E5] hover:text-[#4338CA]">
@@ -80,3 +81,4 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     </html>
   );
 }
+

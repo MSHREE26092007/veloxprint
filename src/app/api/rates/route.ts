@@ -1,25 +1,33 @@
-import { NextRequest, NextResponse } from "next/server";
+import { connection, NextRequest } from "next/server";
 import { getRatesDb, saveRatesDb } from "@/lib/server/repository";
 import { isOperatorAuthorized } from "@/lib/server/guard";
+import { ApiError, apiError, json, readJson } from "@/lib/server/http";
+import type { Rates } from "@/lib/pricing";
 
-const json = (d: unknown, s = 200) => NextResponse.json(d, { status: s, headers: { "Cache-Control": "no-store" } });
+const FIELDS: (keyof Rates)[] = ["bwSingle", "bwDouble", "colorSingle", "colorDouble", "a3Multiplier",
+  "glossyPerPage", "bindingSpiral", "bindingSoft", "laminationPerSheet", "deliveryFee", "gstPercent"];
 
-export async function GET() { return json(await getRatesDb()); }
-
-/** PUT /api/rates — rate-card manager (operator-only in production). */
-export async function PUT(req: NextRequest) {
-  if (!isOperatorAuthorized(req)) return json({ error: "Operator authorization required (x-velox-admin header)." }, 401);
-  const body = await req.json().catch(() => null);
-  if (!body) return json({ error: "Bad request" }, 400);
-  const cur = await getRatesDb();
-  const num = (v: unknown, fb: number) => (typeof v === "number" && isFinite(v) && v >= 0 ? v : fb);
-  await saveRatesDb({
-    bwSingle: num(body.bwSingle, cur.bwSingle), bwDouble: num(body.bwDouble, cur.bwDouble),
-    colorSingle: num(body.colorSingle, cur.colorSingle), colorDouble: num(body.colorDouble, cur.colorDouble),
-    a3Multiplier: num(body.a3Multiplier, cur.a3Multiplier), glossyPerPage: num(body.glossyPerPage, cur.glossyPerPage),
-    bindingSpiral: num(body.bindingSpiral, cur.bindingSpiral), bindingSoft: num(body.bindingSoft, cur.bindingSoft),
-    laminationPerSheet: num(body.laminationPerSheet, cur.laminationPerSheet),
-    deliveryFee: num(body.deliveryFee, cur.deliveryFee), gstPercent: num(body.gstPercent, cur.gstPercent),
-  });
-  return json(await getRatesDb());
+export async function GET() {
+  await connection();
+  try { return json(await getRatesDb()); } catch (error) { return apiError(error); }
 }
+
+export async function PUT(req: NextRequest) {
+  try {
+    if (!isOperatorAuthorized(req)) return json({ error: "Unlock the shop terminal first." }, 401);
+    const body = await readJson(req);
+    const rates = {} as Rates;
+    for (const key of FIELDS) {
+      const value = body[key];
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > (key === "gstPercent" ? 100 : key === "a3Multiplier" ? 9999.99 : 100_000))
+        throw new ApiError("Enter a valid nonnegative value for " + key + ".");
+      if (key === "a3Multiplier" && value <= 0) throw new ApiError("A3 multiplier must be greater than zero.");
+      if (Math.abs(value * 100 - Math.round(value * 100)) > 0.000001)
+        throw new ApiError("Rates can have at most two decimal places.");
+      rates[key] = value;
+    }
+    await saveRatesDb(rates);
+    return json(await getRatesDb());
+  } catch (error) { return apiError(error); }
+}
+

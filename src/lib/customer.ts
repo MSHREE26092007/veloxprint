@@ -25,7 +25,8 @@ export function whatsappUrl(to: string | null | undefined, text: string): string
 
 /** Shop's own WhatsApp (env NEXT_PUBLIC_SHOP_WHATSAPP). Blank → customers can't message the shop. */
 export function shopWhatsappUrl(text: string): string {
-  return whatsappUrl(process.env.NEXT_PUBLIC_SHOP_WHATSAPP, text);
+  const number = whatsappNumber(process.env.NEXT_PUBLIC_SHOP_WHATSAPP);
+  return number ? whatsappUrl(number, text) : "";
 }
 
 /** Order-summary message customers share if they want the shop to see it on WhatsApp. */
@@ -33,18 +34,18 @@ export function orderShareText(order: {
   orderNumber: string; pickupPin?: string; totalAmount: number; hubName?: string;
   deliveryAddress?: string | null; fulfillmentType?: string;
 }): string {
-  const pin = order.pickupPin ? ` · PIN ${order.pickupPin}` : "";
   const where = order.fulfillmentType === "delivery"
     ? `delivery to ${order.deliveryAddress ?? "address shared at order"}`
     : `pickup at ${order.hubName ?? "hub"}`;
-  const amt = `₹${Math.round(order.totalAmount)}`;
-  return `VeloxPrint order ${order.orderNumber}${pin} (${amt}) — ${where}. Please confirm it's printing.`;
+  const amt = `₹${order.totalAmount.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  return `VeloxPrint order ${order.orderNumber} (${amt}) — ${where}. Please confirm it's printing.`;
 }
 
 /** Normalize an order number typed by a customer: "vp-1234", "#VP-1234", " 1234 " → "VP-1234". */
 export function normalizeOrderNumber(raw: string): string {
   const s = (raw ?? "").trim().toUpperCase().replace(/^#/, "");
-  if (/^VP-\d{4}$/.test(s)) return s;
+  if (/^(?:VP|VLX)-[A-Z0-9-]{4,32}$/.test(s)) return s;
   if (/^\d{4}$/.test(s)) return `VP-${s}`;
   return s;
 }
+

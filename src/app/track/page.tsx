@@ -2,157 +2,100 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { motion, AnimatePresence } from "framer-motion";
-import { Search, Phone, Ticket, Loader2, AlertCircle, ArrowRight, Clock, MessageCircle } from "lucide-react";
-import { fetchMyOrders, fetchOrderByNumber } from "@/lib/api";
-import { normalizeOrderNumber, normalizePhone, orderShareText, whatsappUrl, shopWhatsappUrl } from "@/lib/customer";
+import { useRouter } from "next/navigation";
+import { Search, Ticket, Loader2, AlertCircle, ArrowRight, KeyRound, MessageCircle } from "lucide-react";
+import { fetchMyOrders, recoverOrderAccess } from "@/lib/api";
+import { normalizeOrderNumber, shopWhatsappUrl } from "@/lib/customer";
 import { inr } from "@/lib/pricing";
 import type { Order } from "@/types/print";
 
-const STATUS_LABEL: Record<Order["orderStatus"], string> = {
-  queued: "Uploaded",
-  printing: "Printing now",
-  ready: "Ready for pickup",
-  collected: "Collected & purged",
-};
-
-function statusCls(o: Order) {
-  if (o.orderStatus === "ready") return "bg-[#10B981] text-white";
-  if (o.orderStatus === "printing") return "bg-[#4F46E5] text-white";
-  if (o.orderStatus === "collected") return "bg-slate-900 text-white";
-  return o.paymentStatus === "paid" ? "bg-emerald-100 text-emerald-800 border border-emerald-300" : "bg-amber-100 text-amber-800 border border-amber-300";
+function statusLabel(order: Order): string {
+  if (order.orderStatus === "collected") return order.items.every(item => item.isFilePurged) ? "Collected · files deleted" : "Collected · cleanup pending";
+  if (order.orderStatus === "ready") return order.fulfillmentType === "delivery" ? "Ready for delivery" : "Ready for pickup";
+  if (order.orderStatus === "printing") return "Printing now";
+  return order.paymentStatus === "paid" ? "Paid · in queue" : "Payment pending";
 }
 
 export default function TrackPage() {
-  const [mode, setMode] = useState<"phone" | "number">("phone");
-  const [value, setValue] = useState("");
+  const router = useRouter();
+  const [number, setNumber] = useState("");
+  const [phone, setPhone] = useState("");
+  const [pin, setPin] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [results, setResults] = useState<Order[] | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const shopLink = shopWhatsappUrl("Hi VeloxPrint, I need help finding my order.");
 
   useEffect(() => {
-    const saved = localStorage.getItem("velox_phone");
-    if (saved) setValue(saved);
+    let alive = true;
+    fetchMyOrders().then(found => {
+      if (!alive) return;
+      setOrders(found);
+      try { const saved = localStorage.getItem("velox_phone"); if (saved) setPhone(saved); } catch { /* Optional preference. */ }
+    })
+      .catch(cause => { if (alive) setError(cause instanceof Error ? cause.message : "Could not load recent orders."); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
   }, []);
 
-  async function search(e: React.FormEvent) {
-    e.preventDefault();
+  async function recover(event: React.FormEvent) {
+    event.preventDefault();
     if (busy) return;
-    setError(null);
-    setBusy(true);
+    setError(null); setBusy(true);
     try {
-      const found = mode === "phone"
-        ? await fetchMyOrders(normalizePhone(value))
-        : await fetchOrderByNumber(normalizeOrderNumber(value));
-      setResults(found);
-      if (!found.length) setError(mode === "phone"
-        ? "No orders found for that number yet. Check the digits — or try your order number."
-        : "No order with that number. It looks like VP-1234 (the number on your pickup pass).");
-    } catch (err) {
-      setResults(null);
-      setError(err instanceof Error ? err.message : "Search failed. Try again.");
-    }
-    setBusy(false);
+      const order = await recoverOrderAccess(normalizeOrderNumber(number), phone, pin);
+      router.push(`/order/${encodeURIComponent(order.orderNumber)}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not open that order. Check all three details.");
+    } finally { setBusy(false); }
   }
 
   return (
     <div className="space-y-4 max-w-xl mx-auto min-w-0">
       <header>
-        <h1 className="font-display text-2xl font-extrabold tracking-tight inline-flex items-center gap-2">
-          <Ticket className="size-6 text-[#4F46E5]" /> Track my order
-        </h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Closed the app or switched phones? Find your pickup pass again — no account needed.
-        </p>
+        <h1 className="font-display text-2xl font-extrabold tracking-tight inline-flex items-center gap-2"><Ticket className="size-6 text-[#4F46E5]" /> Track my order</h1>
+        <p className="text-sm text-slate-500 mt-1">Open a pass saved on this device, or recover it with your order number, phone and PIN.</p>
       </header>
 
-      <form onSubmit={search} className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4 space-y-3">
-        <div className="grid grid-cols-2 gap-1 rounded-full bg-slate-100 p-1" role="tablist" aria-label="Lookup method">
-          <button type="button" onClick={() => setMode("phone")} aria-pressed={mode === "phone"}
-            className={`rounded-full px-3 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${mode === "phone" ? "bg-white shadow-sm text-slate-900" : "text-slate-500"}`}>
-            <Phone className="size-3.5" /> By phone
-          </button>
-          <button type="button" onClick={() => setMode("number")} aria-pressed={mode === "number"}
-            className={`rounded-full px-3 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${mode === "number" ? "bg-white shadow-sm text-slate-900" : "text-slate-500"}`}>
-            <Ticket className="size-3.5" /> By order #
-          </button>
-        </div>
+      <section className="space-y-2" aria-labelledby="recent-orders">
+        <h2 id="recent-orders" className="font-bold text-sm">Orders saved on this device</h2>
+        {loading ? <p className="flex gap-2 text-sm text-slate-500"><Loader2 className="size-4 animate-spin" /> Loading your orders…</p>
+          : !orders.length ? <p className="rounded-2xl bg-white border border-slate-200 p-4 text-sm text-slate-500">No saved orders are available here. Use the recovery form below if you ordered from another device.</p>
+          : orders.map(order => (
+            <Link key={order.id} href={`/order/${encodeURIComponent(order.orderNumber)}`} className="block rounded-2xl border border-slate-200 bg-white p-4 hover:border-indigo-400 transition">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0"><p className="font-mono font-extrabold truncate">#{order.orderNumber}</p><p className="text-xs text-slate-500 mt-1">{order.hubName ?? "Print hub"} · {new Date(order.createdAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</p></div>
+                <p className="font-mono font-bold shrink-0">{inr(order.totalAmount)}</p>
+              </div>
+              <div className="mt-2 flex items-center justify-between gap-2 text-xs font-bold"><span className="text-slate-600">{statusLabel(order)}</span><span className="text-indigo-600 inline-flex items-center gap-1">Open pass <ArrowRight className="size-3.5" /></span></div>
+            </Link>
+          ))}
+      </section>
 
-        <input
-          value={value}
-          onChange={e => setValue(e.target.value)}
-          placeholder={mode === "phone" ? "Your WhatsApp number" : "e.g. VP-8492"}
-          inputMode={mode === "phone" ? "tel" : "text"}
-          autoComplete={mode === "phone" ? "tel" : "off"}
-          className="w-full rounded-xl border border-[#E2E8F0] px-3 py-3 text-base outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
-        />
-
-        <button type="submit" disabled={busy || value.trim().length < 4}
-          className="w-full rounded-2xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold py-3 inline-flex items-center justify-center gap-2 transition">
-          {busy ? <Loader2 className="size-5 animate-spin" /> : <Search className="size-5" />}
-          Find my orders
+      <form onSubmit={recover} className="rounded-2xl bg-white border border-slate-200 shadow-sm p-4 space-y-3">
+        <h2 className="font-bold flex gap-2 items-center"><KeyRound className="size-4 text-indigo-600" /> Recover a private pickup pass</h2>
+        <label className="block text-xs font-bold text-slate-600">Order number
+          <input value={number} onChange={event => setNumber(event.target.value)} placeholder="e.g. VP-8492" required autoComplete="off" maxLength={40} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-3 text-base outline-none focus:border-indigo-400" />
+        </label>
+        <label className="block text-xs font-bold text-slate-600">Phone number on the order
+          <input value={phone} onChange={event => setPhone(event.target.value)} placeholder="Your 10-digit phone number" inputMode="tel" autoComplete="tel" required maxLength={18} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-3 text-base outline-none focus:border-indigo-400" />
+        </label>
+        <label className="block text-xs font-bold text-slate-600">Four-digit pickup PIN
+          <input value={pin} onChange={event => setPin(event.target.value.replace(/\D/g, ""))} placeholder="••••" type="password" inputMode="numeric" autoComplete="off" pattern="[0-9]{4}" required maxLength={4} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-3 text-base font-mono outline-none focus:border-indigo-400" />
+        </label>
+        <button disabled={busy || pin.length !== 4 || number.trim().length < 4} className="w-full rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold py-3 inline-flex items-center justify-center gap-2">
+          {busy ? <Loader2 className="size-5 animate-spin" /> : <Search className="size-5" />} Open my pass
         </button>
-
-        {error && (
-          <p className="flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-sm px-3 py-2">
-            <AlertCircle className="size-4 shrink-0 mt-0.5" /> {error}
-          </p>
-        )}
-
-        <p className="text-[11px] text-slate-400 text-center">
-          Your PIN only appears on your own pickup pass — lists never expose it.
-        </p>
+        {error && <p role="alert" className="flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-sm px-3 py-2"><AlertCircle className="size-4 shrink-0 mt-0.5" /> {error}</p>}
+        <p className="text-xs text-slate-500">A phone number alone cannot reveal private orders. Keep your pickup PIN safe and share it only at handover.</p>
       </form>
 
-      <AnimatePresence>
-        {results && results.length > 0 && (
-          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-2">
-            {results.map(o => (
-              <div key={o.id} className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="font-mono font-extrabold truncate">#{o.orderNumber}</p>
-                    <p className="text-[11px] text-slate-500 truncate">
-                      {o.fulfillmentType === "delivery" ? "Delivery" : (o.hubName ?? "Pickup")} · {new Date(o.createdAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0 space-y-1">
-                    <p className="font-mono font-extrabold">{inr(o.totalAmount)}</p>
-                    <span className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${statusCls(o)}`}>
-                      {STATUS_LABEL[o.orderStatus]}{o.paymentStatus !== "paid" && o.orderStatus === "queued" ? " · unpaid" : ""}
-                    </span>
-                  </div>
-                </div>
-                <p className="text-xs text-slate-500 truncate">
-                  {o.items.length} file{o.items.length > 1 ? "s" : ""} · {o.items.reduce((s, i) => s + i.billablePages * i.copies, 0)} pages
-                </p>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <Link href={`/order/${encodeURIComponent(o.orderNumber)}`}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#4F46E5] text-white px-3.5 py-2 text-xs font-bold">
-                    Open pickup pass <ArrowRight className="size-3.5" />
-                  </Link>
-                  <a href={whatsappUrl(o.customerPhone, orderShareText(o))} target="_blank" rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 px-3.5 py-2 text-xs font-bold">
-                    <MessageCircle className="size-3.5" /> WhatsApp me / share
-                  </a>
-                </div>
-              </div>
-            ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 flex items-start gap-3">
-        <Clock className="size-5 text-[#4F46E5] shrink-0 mt-0.5" />
-        <div>
-          <p className="font-bold text-sm">Still stuck?</p>
-          <p className="text-xs text-slate-500 mt-0.5">Message the shop on WhatsApp with your order number and we'll sort it out.</p>
-          <a href={shopWhatsappUrl("Hi VeloxPrint, I need help finding my order.")} target="_blank" rel="noreferrer"
-            className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] text-white px-3 py-2 text-xs font-bold">
-            <MessageCircle className="size-3.5" /> Message the shop
-          </a>
-        </div>
-      </div>
+      <section className="rounded-2xl border border-slate-200 bg-white p-4">
+        <p className="font-bold text-sm">Lost your PIN?</p>
+        <p className="text-xs text-slate-500 mt-1">Contact the print hub with your order number and payment receipt so staff can help verify your order.</p>
+        {shopLink && <a href={shopLink} target="_blank" rel="noreferrer" className="mt-3 inline-flex gap-1.5 rounded-xl bg-emerald-600 text-white px-3 py-2 text-xs font-bold"><MessageCircle className="size-3.5" /> Message the shop</a>}
+      </section>
     </div>
   );
 }

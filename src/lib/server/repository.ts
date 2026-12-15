@@ -1,43 +1,38 @@
-"server-only";
-/**
- * Dual-mode data layer.
- * - Supabase mode (NEXT_PUBLIC_SUPABASE_URL + ANON_KEY set): Postgres +
- *   `print-documents` Storage bucket + signed URLs. RLS applies.
- * - Local fallback: built-in SQLite + disk uploads (src/lib/server/orders.ts),
- *   so the app runs end-to-end before a Supabase project exists.
- * Route handlers call this file; the UI never knows which mode is active.
- */
+import "server-only";
+import { randomInt, randomUUID } from "node:crypto";
 import { createServiceSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
-import { computeBill, itemTotal, makeOrderNumber, makePin, DEFAULT_RATES, type Rates } from "@/lib/pricing";
+import { computeBill, itemTotal, type Rates } from "@/lib/pricing";
+import { normalizePhone } from "@/lib/customer";
 import type { Order, OrderItem, PrintHub } from "@/types/print";
-import { randomUUID } from "crypto";
-import * as local from "./orders";
-import { judgeOtp, nextLock, type OtpVerdict } from "@/lib/otp";
+import type { OtpVerdict } from "@/lib/otp";
+import type { PaymentConfirmation } from "./orders";
+import { ApiError } from "./http";
 
+/** SQLite is loaded only in local mode; importing this module never opens a database on disk. */
 export const mode: "supabase" | "local" = isSupabaseConfigured ? "supabase" : "local";
 export const BUCKET = "print-documents";
+const ORDER_COLS = "*, print_hubs(name)";
 
-/* ── Supabase row shapes ──────────────────────────────────────────────────── */
-type HubRow = { id: string; name: string; address: string; is_active: boolean; avg_wait_mins: number; store_status: PrintHub["store_status"]; latitude?: number | null; longitude?: number | null };
-type OrderRow = {
+interface OrderRow {
   id: string; order_number: string; pickup_pin: string; customer_name: string; customer_phone: string;
   hub_id: string | null; fulfillment_type: Order["fulfillmentType"]; delivery_address: string | null;
   total_amount: number; payment_status: Order["paymentStatus"]; payment_ref: string | null;
   order_status: Order["orderStatus"]; created_at: string; print_hubs?: { name: string } | null;
-};
-type ItemRow = {
+  razorpay_order_id?: string | null; payment_id?: string | null; payment_method?: Order["paymentMethod"];
+}
+interface ItemRow {
   id: string; order_id: string; file_name: string; file_storage_path: string | null; detected_pages: number;
   page_range: string; billable_pages: number; color_mode: OrderItem["colorMode"]; sides: OrderItem["sides"];
   paper_type: OrderItem["paperType"]; orientation: OrderItem["orientation"]; binding: OrderItem["binding"];
   copies: number; item_total: number; is_file_purged: boolean;
-};
-
+}
 function shape(o: OrderRow, items: ItemRow[]): Order {
   return {
     id: o.id, orderNumber: o.order_number, pickupPin: o.pickup_pin, customerName: o.customer_name,
-    customerPhone: o.customer_phone, hubId: o.hub_id, hubName: o.print_hubs?.name ?? undefined,
+    customerPhone: o.customer_phone, hubId: o.hub_id, hubName: o.print_hubs?.name,
     fulfillmentType: o.fulfillment_type, deliveryAddress: o.delivery_address,
     totalAmount: Number(o.total_amount), paymentStatus: o.payment_status, paymentRef: o.payment_ref,
+    razorpayOrderId: o.razorpay_order_id ?? null, paymentId: o.payment_id ?? null, paymentMethod: o.payment_method ?? null,
     orderStatus: o.order_status, createdAt: o.created_at,
     items: items.map(i => ({
       id: i.id, orderId: i.order_id, fileName: i.file_name, storagePath: i.file_storage_path,
@@ -47,255 +42,319 @@ function shape(o: OrderRow, items: ItemRow[]): Order {
     })),
   };
 }
-
-const ORDER_COLS = "*, print_hubs(name)";
-
-/* ── hubs & rates ─────────────────────────────────────────────────────────── */
-export async function listHubs(): Promise<PrintHub[]> {
-  if (mode === "local") {
-    const db = (await import("./db")).default;
-    const rows = db.prepare("SELECT * FROM print_hubs WHERE is_active=1 ORDER BY name").all() as Record<string, unknown>[];
-    return rows.map(r => ({ id: r.id as string, name: r.name as string, address: r.address as string, is_active: !!r.is_active, avg_wait_mins: r.avg_wait_mins as number, store_status: r.store_status as PrintHub["store_status"], latitude: (r.latitude as number | null) ?? null, longitude: (r.longitude as number | null) ?? null }));
-  }
-  const sb = await createServiceSupabase(); if (!sb) return [];
-  const { data } = await sb.from("print_hubs").select("*").eq("is_active", true).order("name");
-  return (data ?? []) as HubRow[];
+async function service() {
+  const client = await createServiceSupabase();
+  if (!client) throw new Error("Supabase is not configured");
+  return client;
+}
+function fail(error: { message: string; code?: string } | null) {
+  if (!error) return;
+  if (error.code === "P0001") throw new ApiError(error.message, 409);
+  throw new Error(`Database operation failed: ${error.message}`);
+}
+async function fetchItems(ids: string[]): Promise<ItemRow[]> {
+  if (!ids.length) return [];
+  const sb = await service();
+  const { data, error } = await sb.from("order_items").select("*").in("order_id", ids).order("created_at");
+  fail(error);
+  return (data ?? []) as ItemRow[];
 }
 
-export async function setHubStatusDb(id: string, store_status: PrintHub["store_status"]) {
+export async function listHubs(includeInactive = false): Promise<PrintHub[]> {
   if (mode === "local") {
     const db = (await import("./db")).default;
-    db.prepare("UPDATE print_hubs SET store_status=? WHERE id=?").run(store_status, id);
+    const rows = db.prepare(`SELECT * FROM print_hubs ${includeInactive ? "" : "WHERE is_active=1"} ORDER BY name`).all() as PrintHub[];
+    return rows.map(r => ({ ...r, is_active: Boolean(r.is_active) }));
+  }
+  const sb = await service();
+  let query = sb.from("print_hubs").select("*").order("name");
+  if (!includeInactive) query = query.eq("is_active", true);
+  const { data, error } = await query; fail(error);
+  return (data ?? []) as PrintHub[];
+}
+export interface HubInput {
+  id?: string; name: string; address: string; latitude?: number | null; longitude?: number | null;
+  avg_wait_mins: number; is_active: boolean; store_status: PrintHub["store_status"];
+}
+export async function saveHubDb(input: HubInput): Promise<PrintHub> {
+  const hub: PrintHub = { ...input, id: input.id || randomUUID(), latitude: input.latitude ?? null, longitude: input.longitude ?? null };
+  if (mode === "local") {
+    const db = (await import("./db")).default;
+    db.prepare(`INSERT INTO print_hubs(id,name,address,latitude,longitude,avg_wait_mins,is_active,store_status) VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name,address=excluded.address,latitude=excluded.latitude,longitude=excluded.longitude,
+      avg_wait_mins=excluded.avg_wait_mins,is_active=excluded.is_active,store_status=excluded.store_status`)
+      .run(hub.id, hub.name, hub.address, hub.latitude, hub.longitude, hub.avg_wait_mins, hub.is_active ? 1 : 0, hub.store_status);
+  } else {
+    const sb = await service(); const { error } = await sb.from("print_hubs").upsert(hub); fail(error);
+  }
+  return hub;
+}
+export async function setHubStatusDb(id: string, status: PrintHub["store_status"]) {
+  if (mode === "local") {
+    const db = (await import("./db")).default;
+    if (!db.prepare("UPDATE print_hubs SET store_status=? WHERE id=?").run(status, id).changes) throw new ApiError("Print hub not found", 404);
     return;
   }
-  const sb = await createServiceSupabase(); if (!sb) return;
-  await sb.from("print_hubs").update({ store_status }).eq("id", id);
+  const sb = await service(); const { data, error } = await sb.from("print_hubs").update({ store_status: status }).eq("id", id).select("id"); fail(error);
+  if (!data?.length) throw new ApiError("Print hub not found", 404);
 }
-
 export async function getRatesDb(): Promise<Rates> {
-  if (mode === "local") return local.getRates();
-  const sb = await createServiceSupabase(); if (!sb) return DEFAULT_RATES;
-  const { data } = await sb.from("rate_settings").select("*").eq("id", 1).single();
-  if (!data) return DEFAULT_RATES;
+  if (mode === "local") return (await import("./orders")).getRates();
+  const sb = await service(); const { data: r, error } = await sb.from("rate_settings").select("*").eq("id", 1).single(); fail(error);
+  if (!r) throw new Error("Rate card is missing");
   return {
-    bwSingle: +data.bw_single, bwDouble: +data.bw_double, colorSingle: +data.color_single, colorDouble: +data.color_double,
-    a3Multiplier: +data.a3_multiplier, glossyPerPage: +data.glossy_per_page, bindingSpiral: +data.binding_spiral,
-    bindingSoft: +data.binding_soft, laminationPerSheet: +data.lamination_per_sheet,
-    deliveryFee: +data.delivery_fee, gstPercent: +data.gst_percent,
+    bwSingle: +r.bw_single, bwDouble: +r.bw_double, colorSingle: +r.color_single, colorDouble: +r.color_double,
+    a3Multiplier: +r.a3_multiplier, glossyPerPage: +r.glossy_per_page, bindingSpiral: +r.binding_spiral,
+    bindingSoft: +r.binding_soft, laminationPerSheet: +r.lamination_per_sheet,
+    deliveryFee: +r.delivery_fee, gstPercent: +r.gst_percent,
   };
 }
-
 export async function saveRatesDb(r: Rates) {
-  if (mode === "local") return local.saveRates(r);
-  const sb = await createServiceSupabase(); if (!sb) return;
-  await sb.from("rate_settings").update({
-    bw_single: r.bwSingle, bw_double: r.bwDouble, color_single: r.colorSingle, color_double: r.colorDouble,
+  if (mode === "local") return (await import("./orders")).saveRates(r);
+  const sb = await service(); const { error } = await sb.from("rate_settings").upsert({
+    id: 1, bw_single: r.bwSingle, bw_double: r.bwDouble, color_single: r.colorSingle, color_double: r.colorDouble,
     a3_multiplier: r.a3Multiplier, glossy_per_page: r.glossyPerPage, binding_spiral: r.bindingSpiral,
-    binding_soft: r.bindingSoft, lamination_per_sheet: r.laminationPerSheet,
-    delivery_fee: r.deliveryFee, gst_percent: r.gstPercent,
-  }).eq("id", 1);
+    binding_soft: r.bindingSoft, lamination_per_sheet: r.laminationPerSheet, delivery_fee: r.deliveryFee, gst_percent: r.gstPercent,
+  }); fail(error);
 }
 
-/* ── orders ───────────────────────────────────────────────────────────────── */
 export async function listOrdersDb(): Promise<Order[]> {
-  if (mode === "local") { local.purgeExpired(); return local.listOrders(); }
-  const sb = await createServiceSupabase(); if (!sb) return [];
-  const [{ data: orders }, { data: items }] = await Promise.all([
-    sb.from("orders").select(ORDER_COLS).order("created_at", { ascending: false }).limit(200),
-    sb.from("order_items").select("*").order("created_at"),
-  ]);
-  if (!orders) return [];
-  return (orders as OrderRow[]).map(o => shape(o, ((items ?? []) as ItemRow[]).filter(i => i.order_id === o.id)));
+  if (mode === "local") return (await import("./orders")).listOrders();
+  const sb = await service();
+  const { data, error } = await sb.from("orders").select(ORDER_COLS).order("created_at", { ascending: false }).limit(200); fail(error);
+  const orders = (data ?? []) as OrderRow[];
+  const items = await fetchItems(orders.map(o => o.id));
+  return orders.map(o => shape(o, items.filter(i => i.order_id === o.id)));
 }
-
-/** Customer lookup by phone — PINs never leave the server on this path. */
+export async function getOrderDb(key: string): Promise<Order | null> {
+  if (mode === "local") {
+    const local = await import("./orders"); return local.getOrder(key) ?? local.getOrderByNumber(key);
+  }
+  const sb = await service();
+  const field = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(key) ? "id" : "order_number";
+  const { data, error } = await sb.from("orders").select(ORDER_COLS).eq(field, key).maybeSingle(); fail(error);
+  return data ? shape(data as OrderRow, await fetchItems([data.id])) : null;
+}
+/** Internal operator search. HTTP handlers must not expose phone-only lookups to customers. */
 export async function lookupOrdersDb(q: { number?: string; phone?: string }): Promise<Order[]> {
-  if (mode === "local") {
-    if (q.number) {
-      const o = local.getOrderByNumber(q.number) ?? local.getOrder(q.number);
-      return o ? [o] : [];
-    }
-    if (q.phone) return local.listOrdersByPhone(q.phone);
-    return [];
-  }
-  const sb = await createServiceSupabase(); if (!sb) return [];
-  if (q.number) {
-    const o = await getOrderDb(q.number);
-    return o ? [o] : [];
-  }
-  if (q.phone) {
-    const variants = [...new Set([q.phone, `91${q.phone}`, `+91${q.phone}`, `0${q.phone}`, q.phone.replace(/^(\d{5})(\d{5})$/, "$1 $2")])];
-    const { data: orders } = await sb.from("orders").select(ORDER_COLS).in("customer_phone", variants).order("created_at", { ascending: false }).limit(20);
-    if (!orders) return [];
-    const ids = (orders as OrderRow[]).map(o => o.id);
-    const { data: items } = await sb.from("order_items").select("*").in("order_id", ids).order("created_at");
-    return (orders as OrderRow[]).map(o => ({ ...shape(o, ((items ?? []) as ItemRow[]).filter(i => i.order_id === o.id)), pickupPin: "" }));
-  }
-  return [];
+  if (q.number) { const order = await getOrderDb(q.number); return order ? [order] : []; }
+  if (!q.phone) return [];
+  return (await listOrdersDb()).filter(o => normalizePhone(o.customerPhone) === normalizePhone(q.phone!)).map(o => ({ ...o, pickupPin: "" }));
 }
-
-/** True once the customer's OTP has been verified for this order (production purge gate). */
-export async function otpVerifiedDb(orderId: string): Promise<boolean> {
-  if (mode === "local") {
-    const s = local.getOtpState(orderId);
-    if (!s) return false;
-    // local.getOtpState doesn't expose verified_at; check via order status path
-    const db = (await import("./db")).default;
-    const row = db.prepare("SELECT otp_verified_at FROM orders WHERE id=?").get(orderId) as { otp_verified_at: string | null } | undefined;
-    return !!row?.otp_verified_at;
-  }
-  const sb = await createServiceSupabase(); if (!sb) return false;
-  const { data } = await sb.from("orders").select("otp_verified_at").eq("id", orderId).maybeSingle();
-  return !!data?.otp_verified_at;
+export async function getOrderAccessHashDb(id: string): Promise<string | null> {
+  if (mode === "local") return (await import("./orders")).getOrderAccessHash(id);
+  const sb = await service(); const { data, error } = await sb.from("orders").select("access_token_hash").eq("id", id).maybeSingle(); fail(error);
+  return data?.access_token_hash ?? null;
 }
-
-export async function getOrderDb(id: string): Promise<Order | null> {
-  if (mode === "local") return local.getOrder(id) ?? local.getOrderByNumber(id);
-  const sb = await createServiceSupabase(); if (!sb) return null;
-  const byId = await sb.from("orders").select(ORDER_COLS).eq("id", id).maybeSingle();
-  const { data: o } = byId.data ? byId : await sb.from("orders").select(ORDER_COLS).eq("order_number", id).maybeSingle();
-  if (!o) return null;
-  const { data: items } = await sb.from("order_items").select("*").eq("order_id", (o as OrderRow).id);
-  return shape(o as OrderRow, (items ?? []) as ItemRow[]);
-}
-
-/**
- * Secure handover: verify the customer's secret code against the order.
- * On success the order is collected and files are purged immediately.
- * Returns the policy verdict (with attemptsLeft on failure).
- */
-export async function verifyHandoverDb(orderId: string, code: string): Promise<OtpVerdict & { order?: Order }> {
-  if (mode === "local") {
-    const s = local.getOtpState(orderId);
-    if (!s) return { ok: false, reason: "wrong_code", attemptsLeft: 0, message: "Order not found." };
-    const verdict = judgeOtp({
-      code, expected: s.pickup_pin, attempts: s.otp_attempts,
-      lockedUntil: s.otp_locked_until, orderStatus: s.order_status, paymentStatus: s.payment_status,
-    });
-    if (!verdict.ok) {
-      if (verdict.reason === "wrong_code") {
-        const attempts = s.otp_attempts + 1;
-        local.recordOtpFailure(orderId, attempts, nextLock(attempts));
-      }
-      return verdict;
-    }
-    local.recordOtpSuccess(orderId);
-    local.setOrderStatus(orderId, "collected"); // purges files
-    return { ok: true, order: local.getOrder(orderId) ?? undefined };
-  }
-
-  const sb = await createServiceSupabase();
-  if (!sb) return { ok: false, reason: "wrong_code", attemptsLeft: 0, message: "Database unavailable." };
-  const { data: row } = await sb.from("orders")
-    .select("pickup_pin,payment_status,order_status,otp_attempts,otp_locked_until").eq("id", orderId).maybeSingle();
-  if (!row) return { ok: false, reason: "wrong_code", attemptsLeft: 0, message: "Order not found." };
-  const verdict = judgeOtp({
-    code, expected: row.pickup_pin, attempts: row.otp_attempts ?? 0,
-    lockedUntil: row.otp_locked_until ?? null, orderStatus: row.order_status, paymentStatus: row.payment_status,
-  });
-  if (!verdict.ok) {
-    if (verdict.reason === "wrong_code") {
-      const attempts = (row.otp_attempts ?? 0) + 1;
-      await sb.from("orders").update({ otp_attempts: attempts, otp_locked_until: nextLock(attempts) }).eq("id", orderId);
-    }
-    return verdict;
-  }
-  await sb.from("orders").update({ otp_attempts: 0, otp_locked_until: null, otp_verified_at: new Date().toISOString() }).eq("id", orderId);
-  await setOrderStatusDb(orderId, "collected"); // purges files
-  return { ok: true, order: (await getOrderDb(orderId)) ?? undefined };
+export async function recoverOrderAccessDb(number: string, phone: string, pin: string, hash: string): Promise<Order | null> {
+  if (mode === "local") return (await import("./orders")).recoverOrderAccess(number, phone, pin, hash);
+  const sb = await service();
+  const { data, error } = await sb.rpc("velox_recover_order_access", { p_number: number, p_phone: normalizePhone(phone), p_pin: pin, p_hash: hash }); fail(error);
+  return typeof data === "string" ? getOrderDb(data) : null;
 }
 
 export interface CreateInput {
-  customerName: string; customerPhone: string; hubId: string | null;
+  accessTokenHash: string; customerName: string; customerPhone: string; hubId: string | null;
   fulfillmentType: Order["fulfillmentType"]; deliveryAddress: string | null;
   items: Omit<OrderItem, "orderId" | "storagePath" | "isFilePurged">[];
   files: { itemId: string; name: string; bytes: Buffer }[];
 }
 
-/** Generates order number + PIN server-side, recomputes total, stores files. */
+/** Input files are validated/counts derived on the server before reaching this transaction. */
 export async function createOrderDb(input: CreateInput): Promise<Order> {
-  const orderNumber = makeOrderNumber();
-  const pickupPin = makePin();
+  if (!/^[a-f\d]{64}$/i.test(input.accessTokenHash)) throw new ApiError("A secure order access token is required");
+  const ids = new Map(input.items.map(item => [item.id, randomUUID()]));
+  const normalized = {
+    ...input,
+    items: input.items.map(item => ({ ...item, id: ids.get(item.id)! })),
+    files: input.files.map(file => ({ ...file, itemId: ids.get(file.itemId)! })),
+  };
+  if (normalized.files.some(f => !f.itemId) || normalized.items.some(i => !normalized.files.some(f => f.itemId === i.id))) {
+    throw new ApiError("Every print item must have a matching document upload");
+  }
+  const pickupPin = String(randomInt(1000, 10_000));
+  const number = () => `VP-${randomInt(10_000_000, 100_000_000)}`;
   if (mode === "local") {
-    return local.createOrder({ ...input, orderNumber, pickupPin });
+    const local = await import("./orders");
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { return local.createOrder({ ...normalized, orderNumber: number(), pickupPin }); }
+      catch (error) { if (!(error instanceof Error && error.message.includes("orders.order_number")) || attempt === 2) throw error; }
+    }
+    throw new Error("Could not allocate an order number");
   }
+  const sb = await service();
+  const hubs = await listHubs();
+  if (!hubs.some(h => h.id === input.hubId && h.store_status !== "closed")) throw new ApiError("Select an available print hub", 409);
   const rates = await getRatesDb();
-  const specs = input.items.map(i => ({ colorMode: i.colorMode, sides: i.sides, paperType: i.paperType, binding: i.binding, copies: i.copies, billablePages: i.billablePages }));
-  const bill = computeBill(specs, input.fulfillmentType, false, rates);
-  const sb = await createServiceSupabase();
-  if (!sb) throw new Error("Supabase unavailable");
-
-  const orderId = randomUUID();
-  const paths = new Map<string, string>();
-  for (const f of input.files) {
-    const safe = f.name.replace(/[^\w.\-]+/g, "_");
-    const rel = `${orderId}/${f.itemId}-${safe}`;
-    const { error } = await sb.storage.from(BUCKET).upload(rel, f.bytes, { contentType: contentType(f.name), upsert: true });
-    if (!error) paths.set(f.itemId, rel);
+  const bill = computeBill(normalized.items, input.fulfillmentType, rates.gstPercent > 0, rates);
+  if (!Number.isFinite(bill.total) || bill.total < 0 || bill.total > 9_999_999) {
+    throw new ApiError("The order total is outside the supported range. Split this order or contact the shop.");
   }
-  const { error: oErr } = await sb.from("orders").insert({
-    id: orderId, order_number: orderNumber, pickup_pin: pickupPin, customer_name: input.customerName,
-    customer_phone: input.customerPhone, hub_id: input.hubId, fulfillment_type: input.fulfillmentType,
-    delivery_address: input.deliveryAddress, total_amount: bill.total, payment_status: "pending", order_status: "queued",
-  });
-  if (oErr) throw new Error(oErr.message);
-  const { error: iErr } = await sb.from("order_items").insert(input.items.map((i, idx) => ({
-    id: i.id, order_id: orderId, file_name: i.fileName, file_storage_path: paths.get(i.id) ?? null,
-    detected_pages: i.detectedPages, page_range: i.pageRange, billable_pages: i.billablePages,
-    color_mode: i.colorMode, sides: i.sides, paper_type: i.paperType, orientation: i.orientation,
-    binding: i.binding, copies: i.copies, item_total: itemTotal(specs[idx], rates), is_file_purged: false,
-  })));
-  if (iErr) throw new Error(iErr.message);
-  return (await getOrderDb(orderId))!;
+  const id = randomUUID();
+  const paths = new Map<string, string>();
+  let committed = false;
+  let cleanupSafe = true;
+  try {
+    for (const file of normalized.files) {
+      const safeName = file.name.replace(/[^\w.\-]+/g, "_").slice(-160);
+      const storagePath = `${id}/${file.itemId}-${safeName}`;
+      paths.set(file.itemId, storagePath);
+      const { error } = await sb.storage.from(BUCKET).upload(storagePath, file.bytes, { contentType: contentType(file.name), upsert: false });
+      if (error) throw new Error("A document could not be uploaded. Please retry your order.");
+    }
+    const order = {
+      id, order_number: number(), pickup_pin: pickupPin, access_token_hash: input.accessTokenHash,
+      customer_name: input.customerName, customer_phone: input.customerPhone, hub_id: input.hubId,
+      fulfillment_type: input.fulfillmentType, delivery_address: input.deliveryAddress,
+      total_amount: bill.total, payment_status: "pending", order_status: "queued",
+    };
+    const items = normalized.items.map(item => ({
+      id: item.id, order_id: id, file_name: item.fileName, file_storage_path: paths.get(item.id),
+      detected_pages: item.detectedPages, page_range: item.pageRange, billable_pages: item.billablePages,
+      color_mode: item.colorMode, sides: item.sides, paper_type: item.paperType, orientation: item.orientation,
+      binding: item.binding, copies: item.copies, item_total: itemTotal(item, rates), is_file_purged: false,
+    }));
+    for (let attempt = 0; attempt < 3; attempt++) {
+      cleanupSafe = false; // A transport timeout does not prove the transaction rolled back.
+      const { error } = await sb.rpc("velox_create_order", { p_order: order, p_items: items });
+      if (error?.code && /^(22|23|P0)/.test(error.code)) cleanupSafe = true;
+      if (error?.code === "23505" && error.message.includes("order_number") && attempt < 2) { order.order_number = number(); continue; }
+      fail(error); committed = true; break;
+    }
+    const created = await getOrderDb(id);
+    if (!created) throw new Error("Saved order could not be read");
+    return created;
+  } catch (error) {
+    // A committed transaction may be followed by a lost HTTP response or a
+    // transient read failure. Recover the same order, including its pass,
+    // only when its stored capability hash matches this creation request.
+    if (committed || !cleanupSafe) {
+      try {
+        const recovered = await getOrderDb(id);
+        if (recovered && await getOrderAccessHashDb(recovered.id) === input.accessTokenHash) return recovered;
+      } catch { /* Unknown commit state: retain uploads for reconciliation. */ }
+    }
+    if (!committed && cleanupSafe && paths.size) {
+      const { error: cleanupError } = await sb.storage.from(BUCKET).remove([...paths.values()]);
+      if (cleanupError) console.error("Order upload cleanup needs a retry", { orderId: id });
+    }
+    throw error;
+  }
 }
 
+export async function attachPaymentOrder(id: string, providerOrderId: string): Promise<Order> {
+  if (mode === "local") return (await import("./orders")).attachPaymentOrder(id, providerOrderId);
+  const sb = await service(); const { error } = await sb.rpc("velox_attach_payment_order", { p_id: id, p_provider_order_id: providerOrderId }); fail(error);
+  const order = await getOrderDb(id); if (!order) throw new ApiError("Order not found", 404); return order;
+}
+export async function getOrderByPaymentOrder(providerOrderId: string): Promise<Order | null> {
+  if (mode === "local") return (await import("./orders")).getOrderByPaymentOrder(providerOrderId);
+  const sb = await service(); const { data, error } = await sb.from("orders").select("id").eq("razorpay_order_id", providerOrderId).maybeSingle(); fail(error);
+  return data ? getOrderDb(data.id) : null;
+}
+export async function confirmPayment(id: string, input: PaymentConfirmation): Promise<Order> {
+  if (mode === "local") return (await import("./orders")).confirmPayment(id, input);
+  const sb = await service(); const { error } = await sb.rpc("velox_confirm_payment", {
+    p_id: id, p_provider_order_id: input.providerOrderId ?? null, p_payment_id: input.paymentId,
+    p_method: input.method, p_event_id: input.eventId ?? null,
+  }); fail(error);
+  const order = await getOrderDb(id); if (!order) throw new ApiError("Order not found", 404); return order;
+}
+/** Kept for trusted operator integrations; public callers must use the guarded payment endpoints. */
 export async function markPaidDb(id: string, ref?: string) {
-  if (mode === "local") { local.setPayment(id, "paid", ref); return; }
-  const sb = await createServiceSupabase(); if (!sb) return;
-  await sb.from("orders").update({ payment_status: "paid", payment_ref: ref ?? null }).eq("id", id);
+  return confirmPayment(id, { method: "manual", paymentId: ref || `manual_${randomUUID()}` });
 }
-
 export async function setOrderStatusDb(id: string, status: Order["orderStatus"]) {
-  if (mode === "local") { local.setOrderStatus(id, status); return; }
-  const sb = await createServiceSupabase(); if (!sb) return;
-  await sb.from("orders").update({ order_status: status }).eq("id", id);
+  if (mode === "local") (await import("./orders")).setOrderStatus(id, status);
+  else {
+    const sb = await service(); const { error } = await sb.rpc("velox_set_order_status", { p_id: id, p_status: status }); fail(error);
+  }
   if (status === "collected") await purgeOrderDb(id);
 }
-
-/** Delete files from Storage + flag purged (handover / 15-min auto-purge). */
-export async function purgeOrderDb(id: string) {
-  if (mode === "local") { local.purgeOrderFiles(id); return; }
-  const sb = await createServiceSupabase(); if (!sb) return;
-  const { data: items } = await sb.from("order_items").select("file_storage_path").eq("order_id", id).eq("is_file_purged", false);
-  const paths = ((items ?? []) as { file_storage_path: string | null }[]).map(i => i.file_storage_path).filter(Boolean) as string[];
-  if (paths.length) await sb.storage.from(BUCKET).remove(paths);
-  await sb.from("order_items").update({ is_file_purged: true, file_storage_path: null }).eq("order_id", id);
+export async function otpVerifiedDb(id: string): Promise<boolean> {
+  if (mode === "local") return (await import("./orders")).otpVerified(id);
+  const sb = await service(); const { data, error } = await sb.from("orders").select("otp_verified_at").eq("id", id).maybeSingle(); fail(error);
+  return Boolean(data?.otp_verified_at);
 }
-
-/** 60-second signed URL for the operator to print (Supabase mode) / local file route / null. */
+export async function verifyHandoverDb(id: string, code: string): Promise<OtpVerdict & { order?: Order }> {
+  let verdict: OtpVerdict;
+  if (mode === "local") verdict = (await import("./orders")).verifyHandover(id, code);
+  else {
+    const sb = await service(); const { data, error } = await sb.rpc("velox_verify_handover", { p_id: id, p_code: code }); fail(error);
+    verdict = data as OtpVerdict;
+  }
+  if (!verdict.ok) return verdict;
+  // A failed delete remains explicitly pending and is retried by the protected cleanup job.
+  try { await purgeOrderDb(id); } catch { console.error("Collected order file cleanup pending", { orderId: id }); }
+  return { ok: true, order: (await getOrderDb(id)) ?? undefined };
+}
+export async function purgeOrderDb(id: string) {
+  if (mode === "local") return (await import("./orders")).purgeOrderFiles(id);
+  const order = await getOrderDb(id);
+  if (!order || order.orderStatus !== "collected") throw new ApiError("Only collected orders can be purged", 409);
+  const sb = await service();
+  const pending = order.items.filter(i => !i.isFilePurged);
+  const paths = pending.map(i => i.storagePath).filter((p): p is string => Boolean(p));
+  if (paths.length) { const { error } = await sb.storage.from(BUCKET).remove(paths); if (error) throw new Error("File deletion is pending; retry cleanup"); }
+  if (pending.length) {
+    const { error } = await sb.from("order_items").update({ is_file_purged: true, file_storage_path: null }).in("id", pending.map(i => i.id)); fail(error);
+  }
+}
+export interface PurgeResult { purged: number; failed: number }
+export async function purgeExpiredFilesDb(): Promise<PurgeResult> {
+  if (mode === "local") return (await import("./orders")).purgeExpired();
+  const sb = await service();
+  const { data, error } = await sb.from("orders").select("id,order_items!inner(is_file_purged)").eq("order_status", "collected").eq("order_items.is_file_purged", false).limit(100); fail(error);
+  const ids = (data ?? []).map(o => o.id as string);
+  let purged = 0, failed = 0;
+  for (const id of ids) {
+    try { await purgeOrderDb(id); purged++; }
+    catch { failed++; console.error("Document cleanup still pending", { orderId: id }); }
+  }
+  return { purged, failed };
+}
 export async function signedFileUrl(itemId: string): Promise<string | null> {
   if (mode === "local") return `/api/files/${itemId}`;
-  const sb = await createServiceSupabase(); if (!sb) return null;
-  const { data: item } = await sb.from("order_items").select("file_storage_path,is_file_purged").eq("id", itemId).single();
+  const sb = await service();
+  const { data: item, error } = await sb.from("order_items").select("order_id,file_storage_path,is_file_purged").eq("id", itemId).maybeSingle(); fail(error);
   if (!item?.file_storage_path || item.is_file_purged) return null;
-  const { data } = await sb.storage.from(BUCKET).createSignedUrl(item.file_storage_path, 60);
+  const order = await getOrderDb(item.order_id);
+  if (!order || order.orderStatus === "collected") return null;
+  const { data, error: signedError } = await sb.storage.from(BUCKET).createSignedUrl(item.file_storage_path, 60);
+  if (signedError) throw new Error("Document access is temporarily unavailable");
   return data?.signedUrl ?? null;
 }
-
-/** Stream local file bytes (local mode only). */
-export function localFileBytes(itemId: string): { name: string; bytes: Buffer } | null {
-  const db = require("./db").default as import("better-sqlite3").Database;
-  const row = db.prepare("SELECT file_name,file_storage_path,is_file_purged FROM order_items WHERE id=?")
-    .get(itemId) as { file_name: string; file_storage_path: string | null; is_file_purged: number } | undefined;
-  if (!row?.file_storage_path || row.is_file_purged) return null;
-  const disk = local.filePathOnDisk(row.file_storage_path);
-  if (!disk) return null;
-  const fs = require("fs") as typeof import("fs");
-  return { name: row.file_name, bytes: fs.readFileSync(disk) };
+export async function localFileBytes(itemId: string): Promise<{ name: string; bytes: Buffer } | null> {
+  if (mode !== "local") return null;
+  return (await import("./orders")).fileBytes(itemId);
 }
-
+export async function consumeRateLimitDb(key: string, bucket: string, limit: number, windowMs: number): Promise<{ allowed: boolean; retryAfter: number }> {
+  if (mode === "local") return (await import("./orders")).consumeRateLimit(key, bucket, limit, windowMs);
+  const sb = await service(); const { data, error } = await sb.rpc("velox_consume_rate_limit", { p_key: key, p_bucket: bucket, p_limit: limit, p_window_ms: windowMs }); fail(error);
+  return data as { allowed: boolean; retryAfter: number };
+}
+export async function checkBackendHealthDb(): Promise<{ ok: boolean; problems: string[] }> {
+  const problems: string[] = [];
+  try {
+    if (mode === "local") { const db = (await import("./db")).default; db.prepare("SELECT access_token_hash,razorpay_order_id FROM orders LIMIT 1").all(); }
+    else {
+      const sb = await service();
+      const { data: version, error: versionError } = await sb.rpc("velox_schema_version");
+      if (versionError || version !== 2) problems.push("Apply all Supabase migrations, including secure orders and payments.");
+      const { data: bucket, error: bucketError } = await sb.storage.getBucket(BUCKET);
+      if (bucketError || !bucket) problems.push("Create the private print-documents Storage bucket.");
+      else if (bucket.public) problems.push("The print-documents bucket must be private.");
+    }
+    await getRatesDb();
+    const hubs = await listHubs();
+    if (!hubs.some(h => h.store_status !== "closed")) problems.push("Configure at least one active, open print hub.");
+    if (process.env.NODE_ENV === "production" && hubs.some(h => ["Campus Gate Hub", "Central Library Kiosk", "Market Square Express"].includes(h.name))) {
+      problems.push("Replace the sample print hubs with your real shop details.");
+    }
+  } catch { problems.push("The configured database or storage is unavailable. Check credentials and migrations."); }
+  return { ok: problems.length === 0, problems };
+}
 function contentType(name: string) {
   const ext = name.split(".").pop()?.toLowerCase();
-  return ext === "pdf" ? "application/pdf" : ext === "png" ? "image/png"
-    : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : "application/octet-stream";
+  return ext === "pdf" ? "application/pdf" : ext === "png" ? "image/png" : "image/jpeg";
 }

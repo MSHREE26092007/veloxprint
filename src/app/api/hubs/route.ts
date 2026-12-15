@@ -1,16 +1,53 @@
-import { NextRequest, NextResponse } from "next/server";
-import { listHubs, setHubStatusDb } from "@/lib/server/repository";
+import { connection, NextRequest } from "next/server";
+import { listHubs, saveHubDb, setHubStatusDb, type HubInput } from "@/lib/server/repository";
 import { isOperatorAuthorized } from "@/lib/server/guard";
+import { ApiError, apiError, json, readJson } from "@/lib/server/http";
 
-const json = (d: unknown, s = 200) => NextResponse.json(d, { status: s, headers: { "Cache-Control": "no-store" } });
-
-export async function GET() { return json(await listHubs()); }
-
-/** PATCH /api/hubs { id, store_status } — operator OPEN/BUSY/CLOSED toggle (operator-only in production). */
-export async function PATCH(req: NextRequest) {
-  if (!isOperatorAuthorized(req)) return json({ error: "Operator authorization required (x-velox-admin header)." }, 401);
-  const { id, store_status } = await req.json().catch(() => ({}));
-  if (!id || !["open", "busy", "closed"].includes(store_status)) return json({ error: "Bad request" }, 400);
-  await setHubStatusDb(id, store_status);
-  return json({ ok: true });
+export async function GET(req: NextRequest) {
+  await connection();
+  try {
+    const all = req.nextUrl.searchParams.get("all") === "1";
+    if (all && !isOperatorAuthorized(req)) return json({ error: "Unlock the shop terminal first." }, 401);
+    return json(await listHubs(all));
+  } catch (error) { return apiError(error); }
 }
+
+export async function PATCH(req: NextRequest) {
+  try {
+    if (!isOperatorAuthorized(req)) return json({ error: "Unlock the shop terminal first." }, 401);
+    const body = await readJson(req);
+    if (typeof body.id !== "string" || body.id.length > 100 || !["open", "busy", "closed"].includes(String(body.store_status)))
+      throw new ApiError("Choose a valid shop and availability.");
+    await setHubStatusDb(body.id, body.store_status as HubInput["store_status"]);
+    return json({ ok: true });
+  } catch (error) { return apiError(error); }
+}
+
+export async function PUT(req: NextRequest) {
+  try {
+    if (!isOperatorAuthorized(req)) return json({ error: "Unlock the shop terminal first." }, 401);
+    const body = await readJson(req);
+    if (typeof body.name !== "string" || !body.name.trim() || body.name.length > 120
+      || typeof body.address !== "string" || body.address.trim().length < 5 || body.address.length > 500)
+      throw new ApiError("Enter the real shop name and full address.");
+    if (body.id !== undefined && (typeof body.id !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(body.id)))
+      throw new ApiError("Invalid shop identifier.");
+    const latitude = body.latitude ?? null, longitude = body.longitude ?? null;
+    if ((latitude === null) !== (longitude === null)
+      || (latitude !== null && (typeof latitude !== "number" || !Number.isFinite(latitude) || Math.abs(latitude) > 90))
+      || (longitude !== null && (typeof longitude !== "number" || !Number.isFinite(longitude) || Math.abs(longitude) > 180)))
+      throw new ApiError("Enter valid latitude and longitude together, or leave both blank.");
+    if (typeof body.avg_wait_mins !== "number" || !Number.isInteger(body.avg_wait_mins) || body.avg_wait_mins < 0 || body.avg_wait_mins > 1440)
+      throw new ApiError("Wait time must be between 0 and 1,440 minutes.");
+    if (typeof body.is_active !== "boolean" || !["open", "busy", "closed"].includes(String(body.store_status)))
+      throw new ApiError("Choose shop availability and active status.");
+    const input: HubInput = {
+      id: body.id as string | undefined, name: body.name.trim(), address: body.address.trim(),
+      latitude: latitude as number | null, longitude: longitude as number | null,
+      avg_wait_mins: body.avg_wait_mins, is_active: body.is_active,
+      store_status: body.store_status as HubInput["store_status"],
+    };
+    return json(await saveHubDb(input));
+  } catch (error) { return apiError(error); }
+}
+
