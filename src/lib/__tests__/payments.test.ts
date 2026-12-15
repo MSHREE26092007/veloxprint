@@ -19,6 +19,7 @@ import {
 import { POST as manualPayment } from "../../app/api/orders/verify-upi/route";
 import { POST as verifyPaymentRoute } from "../../app/api/payments/verify/route";
 import { POST as reconcilePaymentRoute } from "../../app/api/payments/reconcile/route";
+import { POST as webhookRoute } from "../../app/api/payments/webhook/route";
 import { NextRequest } from "next/server";
 
 const secret = "test_only_key_secret_123456789";
@@ -50,18 +51,20 @@ function response(value: unknown, status = 200) { return new Response(JSON.strin
 function request(path: string, body: unknown) {
   return new NextRequest("http://localhost" + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
-function capturedProvider() {
+function capturedProvider(items: unknown[] = [payment], currentPayments: ProviderPayment[] = [payment]) {
   fetchMock.mockImplementation(async input => {
     const url = String(input);
-    if (url.endsWith("/payments/" + payment.id)) return response(payment);
+    const current = currentPayments.find(value => url.endsWith("/payments/" + value.id));
+    if (current) return response(current);
     if (url.endsWith("/orders/" + providerOrder.id)) return response(providerOrder);
-    if (url.endsWith("/orders/" + providerOrder.id + "/payments")) return response({ items: [payment] });
+    if (url.endsWith("/orders/" + providerOrder.id + "/payments")) return response({ entity: "collection", count: items.length, items });
     throw new Error("Unexpected provider URL");
   });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fetchMock.mockReset();
   vi.stubEnv("PAYMENTS_PROVIDER", "razorpay");
   vi.stubEnv("PAYMENTS_MODE", "test");
   vi.stubEnv("RAZORPAY_KEY_ID", "rzp_test_Test123");
@@ -176,6 +179,137 @@ describe("checkout and callback recovery", () => {
   });
 });
 
+describe("reconciliation of all payment attempts", () => {
+  const anotherCapture = { ...payment, id: "pay_Another123" };
+  const fullyRefunded = { ...payment, id: "pay_Refunded123", status: "refunded", amount_refunded: payment.amount };
+  const partialRefund = { ...payment, id: "pay_Partial123", amount_refunded: 100 };
+
+  it.each([false, true])("rejects multiple distinct captures regardless of list order (reverse: %s)", async reverse => {
+    capturedProvider(reverse ? [anotherCapture, payment] : [payment, anotherCapture]);
+    await expect(reconcilePayment(order)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("review by the shop") });
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [fullyRefunded, payment],
+    [payment, fullyRefunded],
+    [{ ...fullyRefunded, captured: false }, payment],
+    [{ ...fullyRefunded, status: "captured" }, payment],
+  ])("finds the unique valid capture despite a fully refunded attempt: %j", async (first, second) => {
+    capturedProvider([first, second]);
+    expect((await reconcilePayment(order)).paymentId).toBe(payment.id);
+    expect(db.confirmPayment).toHaveBeenCalledExactlyOnceWith(order.id, {
+      providerOrderId: providerOrder.id, paymentId: payment.id, method: "razorpay", eventId: undefined,
+    });
+  });
+
+  it.each([false, true])("requires shop review for retained funds on a partly refunded capture (reverse: %s)", async reverse => {
+    capturedProvider(reverse ? [payment, partialRefund] : [partialRefund, payment]);
+    await expect(reconcilePayment(order)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("before paying again") });
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it("reports a refund when no acceptable capture remains", async () => {
+    capturedProvider([fullyRefunded]);
+    await expect(reconcilePayment(order)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("refunded") });
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { id: "invalid" }, { amount: 0 }, { amount: 7825.5 }, { amount_refunded: -1 },
+    { amount_refunded: 7826 }, { amount_refunded: "0" }, { status: "unknown" },
+  ])("validates malformed records even after an otherwise acceptable capture: %j", async patch => {
+    capturedProvider([payment, { ...anotherCapture, ...patch }]);
+    await expect(reconcilePayment(order)).rejects.toMatchObject({ status: 502 });
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { amount: 100 }, { currency: "USD" }, { order_id: "order_Other123" },
+    { captured: false }, { status: "authorized", captured: true },
+    { status: "refunded", amount_refunded: 0 },
+  ])("does not ignore conflicting records after a valid capture: %j", async patch => {
+    capturedProvider([payment, { ...anotherCapture, ...patch }]);
+    await expect(reconcilePayment(order)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("review by the shop") });
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it("keeps created, authorized and failed attempts pending", async () => {
+    capturedProvider(["created", "authorized", "failed"].map((status, index) => ({
+      ...payment, id: `pay_Pending${index}`, status, captured: false,
+    })));
+    expect((await reconcilePayment(order)).paymentStatus).toBe("pending");
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an order with no payment attempts pending", async () => {
+    capturedProvider([]);
+    expect((await reconcilePayment(order)).paymentStatus).toBe("pending");
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it("deduplicates the same payment and remains idempotent after confirmation", async () => {
+    const printingOrder = { ...paidOrder, orderStatus: "printing" as const };
+    db.confirmPayment.mockResolvedValue(printingOrder);
+    capturedProvider([payment, { ...payment }]);
+    const result = await reconcilePayment(order);
+    const requests = fetchMock.mock.calls.length;
+    expect(result.orderStatus).toBe("printing");
+    expect(await reconcilePayment(result)).toEqual(result);
+    expect(fetchMock).toHaveBeenCalledTimes(requests);
+    expect(db.confirmPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes the same confirmation identity on retries with a stale pending order", async () => {
+    capturedProvider();
+    await reconcilePayment(order);
+    await reconcilePayment(order);
+    expect(db.confirmPayment.mock.calls).toHaveLength(2);
+    expect(db.confirmPayment.mock.calls[1]).toEqual(db.confirmPayment.mock.calls[0]);
+  });
+
+  it.each([false, true])("rejects contradictory snapshots of one payment (reverse: %s)", async reverse => {
+    const refundedSnapshot = { ...fullyRefunded, id: payment.id };
+    capturedProvider(reverse ? [refundedSnapshot, payment] : [payment, refundedSnapshot]);
+    await expect(reconcilePayment(order)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("review by the shop") });
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it("rejects an incomplete collection instead of selecting its first capture", async () => {
+    fetchMock.mockResolvedValue(response({ count: 2, items: [payment] }));
+    await expect(reconcilePayment(order)).rejects.toMatchObject({ status: 502 });
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it("re-fetches the selected payment and rejects a refund newer than the collection", async () => {
+    capturedProvider([payment], [{ ...payment, amount_refunded: 100 }]);
+    await expect(reconcilePayment(order)).rejects.toMatchObject({ status: 409 });
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/payments/" + payment.id))).toBe(true);
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it("requires a fully paid provider order even after choosing a captured payment", async () => {
+    fetchMock.mockImplementation(async input => {
+      if (String(input).endsWith("/orders/" + providerOrder.id)) return response({ ...providerOrder, amount_paid: 100, amount_due: 7725 });
+      if (String(input).endsWith("/payments/" + payment.id)) return response(payment);
+      return response({ items: [payment] });
+    });
+    expect((await reconcilePayment(order)).paymentStatus).toBe("pending");
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it("exposes a conflict to the authorized customer without changing payment", async () => {
+    capturedProvider([payment, anotherCapture]);
+    const result = await reconcilePaymentRoute(request("/api/payments/reconcile", { orderId: order.id }));
+    expect(result.status).toBe(409);
+    expect(await result.json()).toEqual({ error: expect.stringContaining("review by the shop") });
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+});
+
 describe("signed webhook delivery", () => {
   const raw = JSON.stringify({ event: "payment.captured", payload: { payment: { entity: payment } } });
   const signature = createHmac("sha256", webhookSecret).update(raw).digest("hex");
@@ -196,6 +330,33 @@ describe("signed webhook delivery", () => {
     await expect(processPaymentWebhook(raw, signature, "event_123")).rejects.toMatchObject({ status: 503 });
     expect(db.confirmPayment).not.toHaveBeenCalled();
   });
+  it("keeps a signed mismatch visible rather than acknowledging an unrecorded review", async () => {
+    capturedProvider([payment], [{ ...payment, amount: 100 }]);
+    const req = new NextRequest("http://localhost/api/payments/webhook", {
+      method: "POST", headers: { "x-razorpay-signature": signature }, body: raw,
+    });
+    const result = await webhookRoute(req);
+    expect(result.status).toBe(409);
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+  it("does not acknowledge a signed event when provider verification is unavailable", async () => {
+    fetchMock.mockRejectedValue(new Error("temporary provider outage"));
+    const req = new NextRequest("http://localhost/api/payments/webhook", {
+      method: "POST", headers: { "x-razorpay-signature": signature }, body: raw,
+    });
+    expect((await webhookRoute(req)).status).toBe(503);
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+  it("does not acknowledge a signed event before its confirmation is persisted", async () => {
+    capturedProvider();
+    db.confirmPayment.mockRejectedValue(new Error("temporary database outage"));
+    const req = new NextRequest("http://localhost/api/payments/webhook", {
+      method: "POST", headers: { "x-razorpay-signature": signature }, body: raw,
+    });
+    const result = await webhookRoute(req);
+    expect(result.status).toBe(503);
+    expect(await result.json()).toEqual({ error: expect.not.stringContaining("database outage") });
+  });
 });
 
 describe("payment endpoint authorization", () => {
@@ -203,6 +364,16 @@ describe("payment endpoint authorization", () => {
     db.getOrderDb.mockResolvedValue(paidOrder);
     const result = await manualPayment(request("/api/orders/verify-upi", { orderId: order.id }));
     expect(result.status).toBe(401);
+    expect(guard.enforceRateLimit).not.toHaveBeenCalled();
+    expect(db.getOrderDb).not.toHaveBeenCalled();
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+  });
+  it("applies the manual-payment budget to authenticated operator requests", async () => {
+    guard.isOperatorAuthorized.mockReturnValue(true);
+    guard.enforceRateLimit.mockResolvedValue(new Response(null, { status: 429 }));
+    const result = await manualPayment(request("/api/orders/verify-upi", { orderId: order.id }));
+    expect(result.status).toBe(429);
+    expect(guard.enforceRateLimit).toHaveBeenCalledTimes(1);
     expect(db.getOrderDb).not.toHaveBeenCalled();
     expect(db.confirmPayment).not.toHaveBeenCalled();
   });

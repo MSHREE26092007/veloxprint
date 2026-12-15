@@ -5,10 +5,10 @@ import { motion, AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import {
   BellRing, Download, Printer, Trash2, Loader2, Settings2, Store, CircleDot,
-  Ban, Eye, ChevronDown, CheckCheck, KeyRound, Wallet, FileText, RefreshCw, Lock, AlertCircle, Plus, Pencil, X,
+  Ban, Eye, ChevronDown, CheckCheck, KeyRound, Wallet, FileText, RefreshCw, Lock, AlertCircle, Plus, Pencil, X, Search,
 } from "lucide-react";
 import {
-  fetchHubs, fetchOrders, fetchRates, saveRates, setOrderStatus, markPaid, setHubStatus,
+  fetchHubs, fetchOrders, searchOperatorOrders, fetchRates, saveRates, setOrderStatus, markPaid, setHubStatus,
   downloadFile, purgeOrder, getAdminSecret, setAdminSecret, saveHub, ApiError, type Hub,
 } from "@/lib/api";
 import { DEFAULT_RATES, inr, inrShort, BINDING_LABELS, PAPER_LABELS, type Rates } from "@/lib/pricing";
@@ -51,6 +51,13 @@ export default function AdminQueuePage() {
   const [error, setError] = useState<string | null>(null);
   const [downloadId, setDownloadId] = useState<string | null>(null);
   const [hubEditor, setHubEditor] = useState<Hub | "new" | null>(null);
+  const [searchInput, setSearchInput] = useState("");
+  const [activeSearch, setActiveSearch] = useState("");
+  const [searching, setSearching] = useState(false);
+  const searchRef = useRef("");
+  const searchSequence = useRef(0);
+  const loadSequence = useRef(0);
+  const pendingLoad = useRef<number | null>(null);
   const seenRef = useRef<Set<string>>(new Set());
   const firstRef = useRef(true);
   const drawerRef = useRef(false);
@@ -61,7 +68,13 @@ export default function AdminQueuePage() {
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
 
-  const load = useCallback((): Promise<boolean> => Promise.all([fetchOrders(), fetchHubs(true), fetchRates()]).then(([currentOrders, currentHubs, currentRates]) => {
+  const load = useCallback((): Promise<boolean> => {
+    const sequence = ++loadSequence.current;
+    pendingLoad.current = sequence;
+    const secret = getAdminSecret();
+    const current = () => sequence === loadSequence.current && secret === getAdminSecret();
+    return Promise.all([searchRef.current ? searchOperatorOrders(searchRef.current) : fetchOrders(), fetchHubs(true), fetchRates()]).then(([currentOrders, currentHubs, currentRates]) => {
+      if (!current()) return false;
       setOrders(currentOrders); setHubs(currentHubs); setRates(currentRates);
       setDraft(previous => drawerRef.current ? previous : currentRates);
       setLocked(false); setError(null);
@@ -70,16 +83,25 @@ export default function AdminQueuePage() {
       firstRef.current = false; seenRef.current = paidIds;
       return true;
     }).catch(cause => {
+      if (!current()) return false;
       const message = cause instanceof Error ? cause.message : "Could not load the shop queue.";
       if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
         setLocked(true); setAdminSecret(null); setUnlockError(message); setOrders([]);
       } else { setError(message); }
       return false;
-    }).finally(() => setLoading(false)), []);
+    }).finally(() => {
+      if (pendingLoad.current === sequence) pendingLoad.current = null;
+      if (current()) setLoading(false);
+    });
+  }, []);
 
   useEffect(() => {
     if (getAdminSecret()) void load();
-    const timer = setInterval(() => { if (getAdminSecret() && document.visibilityState === "visible") void load(); }, 5000);
+    const timer = setInterval(() => {
+      // Slow queries must finish before polling again. Explicit searches and
+      // operator actions may still supersede the current request.
+      if (pendingLoad.current === null && getAdminSecret() && document.visibilityState === "visible") void load();
+    }, 5000);
     return () => clearInterval(timer);
   }, [load]);
 
@@ -104,6 +126,22 @@ export default function AdminQueuePage() {
     if (unlocked) setSecretInput("");
     else setUnlockError("Could not unlock the terminal. Check the shop key and server connection.");
     setUnlocking(false);
+  }
+
+  async function searchOrders(query: string) {
+    const sequence = ++searchSequence.current;
+    const value = query.trim();
+    searchRef.current = value; setActiveSearch(value);
+    setOrders([]); setSearching(true); firstRef.current = true;
+    try { await load(); } finally { if (sequence === searchSequence.current) setSearching(false); }
+  }
+
+  function lockTerminal() {
+    ++loadSequence.current;
+    ++searchSequence.current;
+    pendingLoad.current = null; setSearching(false);
+    setAdminSecret(null); setOrders([]); setLocked(true);
+    searchRef.current = ""; setSearchInput(""); setActiveSearch("");
   }
 
   async function advance(order: Order, next: Order["orderStatus"]) {
@@ -168,7 +206,7 @@ export default function AdminQueuePage() {
   return (
     <div className="space-y-4 min-w-0">
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800 flex items-start gap-2"><AlertCircle className="size-4 shrink-0 mt-0.5" /><span className="flex-1">{error}</span><button type="button" onClick={() => void load()} className="font-bold underline">Retry</button></div>}
-      <div className="flex justify-end"><button type="button" onClick={() => { setAdminSecret(null); setOrders([]); setLocked(true); }} className="text-xs font-bold text-slate-500 inline-flex gap-1"><Lock className="size-3.5" /> Lock terminal</button></div>
+      <div className="flex justify-end"><button type="button" onClick={lockTerminal} className="text-xs font-bold text-slate-500 inline-flex gap-1"><Lock className="size-3.5" /> Lock terminal</button></div>
       {/* Header */}
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
@@ -190,6 +228,15 @@ export default function AdminQueuePage() {
           <ChevronDown className={`size-3.5 transition ${drawer ? "rotate-180" : ""}`} />
         </button>
       </div>
+
+      <form onSubmit={event => { event.preventDefault(); void searchOrders(searchInput); }} className="rounded-2xl bg-white border border-slate-200 p-3 space-y-2">
+        <label htmlFor="operator-order-search" className="block text-xs font-bold text-slate-600">Find an order by number or phone</label>
+        <div className="flex gap-2">
+          <input id="operator-order-search" value={searchInput} onChange={event => setSearchInput(event.target.value)} maxLength={40} placeholder="VP-12345678 or phone number" className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400" />
+          <button disabled={searching} className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">{searching ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />} Search</button>
+        </div>
+        {activeSearch && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600"><span>{searching ? "Searching…" : `${orders.length} matching orders`} · {activeSearch}</span><button type="button" onClick={() => { setSearchInput(""); void searchOrders(""); }} className="font-bold text-indigo-600">Show recent queue</button></div>}
+      </form>
 
       {/* Stats strip */}
       <div className="grid grid-cols-3 gap-2">

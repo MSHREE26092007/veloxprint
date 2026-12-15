@@ -7,10 +7,12 @@ import { MAX_FILE_BYTES, MAX_TOTAL_FILE_BYTES, MAX_FILES } from "@/lib/pdfParser
 import type { CreateInput } from "./repository";
 import type { OrderItem } from "@/types/print";
 import { ApiError } from "./http";
+import { InspectionBudget } from "./document-limits";
+import { countPdfPages } from "./pdf-inspection";
+import { validatePng } from "./png-inspection";
 
 const MAX_REQUEST_BYTES = MAX_TOTAL_FILE_BYTES + 128 * 1024;
 const MAX_PAGES = 2000;
-const MAX_PIXELS = 40_000_000;
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ApiError("Invalid order metadata.");
@@ -58,29 +60,23 @@ export async function readOrderForm(req: Request): Promise<FormData> {
   } catch { throw new ApiError("The upload is incomplete or malformed. Please select the files again."); }
 }
 
-async function countPages(file: File, bytes: Buffer): Promise<number> {
+async function countPages(file: File, bytes: Buffer, budget: InspectionBudget): Promise<number> {
   const ext = file.name.split(".").pop()?.toLowerCase();
   try {
     if (ext === "pdf") {
       if (!bytes.subarray(0, 1024).includes(Buffer.from("%PDF-"))) throw new Error("Invalid PDF");
-      const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
-      const pages = pdf.getPageCount();
-      if (!pages || pages > MAX_PAGES) throw new ApiError("PDF documents must contain between 1 and 2,000 pages.");
-      return pages;
+      return await countPdfPages(bytes, budget, MAX_PAGES);
     }
-    const pdf = await PDFDocument.create();
     if (ext === "png") {
-      if (bytes.length < 24 || bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") throw new Error("Invalid PNG");
-      const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
-      if (!width || !height || width * height > MAX_PIXELS) throw new ApiError("Images must be 40 megapixels or smaller.");
-      await pdf.embedPng(bytes);
+      await validatePng(bytes, budget);
       return 1;
     }
     if (ext === "jpg" || ext === "jpeg") {
       if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) throw new Error("Invalid JPEG");
+      // pdf-lib's JPEG embedder reads markers and dimensions, not raster data.
+      const pdf = await PDFDocument.create();
       const image = await pdf.embedJpg(bytes);
-      if (!image.width || !image.height || image.width * image.height > MAX_PIXELS)
-        throw new ApiError("Images must be 40 megapixels or smaller.");
+      budget.image(image.width, image.height);
       return 1;
     }
     throw new ApiError("Supported files are PDF, PNG and JPEG. Export other documents as PDF first.");
@@ -113,6 +109,7 @@ export async function validateOrderForm(form: FormData): Promise<Omit<CreateInpu
   const items: Omit<OrderItem, "orderId" | "storagePath" | "isFilePurged">[] = [];
   const files: CreateInput["files"] = [];
   let totalBytes = 0;
+  const budget = new InspectionBudget();
 
   for (const input of meta.items) {
     const item = record(input);
@@ -132,7 +129,7 @@ export async function validateOrderForm(form: FormData): Promise<Omit<CreateInpu
     if (typeof copies !== "number" || !Number.isInteger(copies) || copies < 1 || copies > 100)
       throw new ApiError("Choose between 1 and 100 copies per document.");
     const bytes = Buffer.from(await file.arrayBuffer());
-    const detectedPages = await countPages(file, bytes);
+    const detectedPages = await countPages(file, bytes, budget);
     const pageRange = typeof item.pageRange === "string" ? item.pageRange.trim() || "all" : "all";
     if (pageRange.length > 1000) throw new ApiError("Page selection is too long.");
     const selected = parsePageRange(pageRange, detectedPages);

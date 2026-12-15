@@ -13,11 +13,23 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@/lib/supabase/server", () => {
   function result(data: unknown, error: { message: string; code: string } | null = null) {
-    const response = { data, error };
+    let current = data;
+    const response = () => ({ data: current, error });
     return {
-      select() { return this; }, eq() { return this; }, in() { return this; }, order() { return this; },
-      maybeSingle: async () => response, single: async () => response,
-      then: Promise.resolve(response).then.bind(Promise.resolve(response)),
+      select() { return this; }, eq() { return this; }, in() { return this; },
+      order(column: string) {
+        if (Array.isArray(current)) current = [...current].sort((a, b) => String(a[column]).localeCompare(String(b[column])));
+        return this;
+      },
+      gt(column: string, value: string) {
+        if (Array.isArray(current)) current = current.filter(item => String(item[column]) > value);
+        return this;
+      },
+      limit(maximum: number) { if (Array.isArray(current)) current = current.slice(0, maximum); return this; },
+      maybeSingle: async () => response(), single: async () => response(),
+      then(resolve: (value: ReturnType<typeof response>) => unknown, reject?: (reason: unknown) => unknown) {
+        return Promise.resolve(response()).then(resolve, reject);
+      },
     };
   }
   return {

@@ -19,6 +19,7 @@ test("protected order, real server price, payment, print, PIN handover and delet
   expect((await request.get("/api/orders?id=" + order.id)).status()).toBe(401);
   expect((await request.get("/api/orders?id=" + order.id, { headers: customer })).status()).toBe(200);
   expect((await request.get("/api/orders?id=" + order.orderNumber, { headers: customer })).status()).toBe(200);
+  expect((await request.get("/api/orders?id=" + order.orderNumber.slice(3), { headers: customer })).status()).toBe(200);
   expect((await request.get("/api/files/" + order.items[0].id)).status()).toBe(401);
   expect((await request.get("/api/files/" + order.items[0].id, { headers: ADMIN })).status()).toBe(200);
   const queue = await (await request.get("/api/orders", { headers: ADMIN })).json();
@@ -26,6 +27,7 @@ test("protected order, real server price, payment, print, PIN handover and delet
 
   expect((await request.post("/api/orders/verify-upi", { headers: customer, data: { orderId: order.id } })).status()).toBe(401);
   expect((await request.patch("/api/orders/status", { headers: ADMIN, data: { orderId: order.id, status: "printing" } })).status()).toBe(409);
+  expect((await request.patch("/api/orders/status", { headers: ADMIN, data: { orderId: order.id, status: ["printing"] } })).status()).toBe(400);
   const paid = await request.post("/api/orders/verify-upi", { headers: ADMIN, data: { orderId: order.id, paymentRef: "CASH-COUNTER" } });
   expect(paid.status(), await paid.text()).toBe(200);
   expect((await paid.json()).paymentStatus).toBe("paid");

@@ -49,3 +49,6 @@ next-env.d.ts
 /.e2e-data/
 /test-results/
 /playwright-report/
+
+# Supabase CLI cache
+/supabase/.temp/

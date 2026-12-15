@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { NextResponse } from "next/server";
 import { consumeRateLimitDb, getOrderAccessHashDb } from "./repository";
 
@@ -47,13 +48,24 @@ export function isCronAuthorized(req: RequestHeaders): boolean {
   return !!secret && secret.length >= 32 && secureEquals(req.headers.get("authorization") ?? "", "Bearer " + secret);
 }
 
+function rateLimitAddress(req: RequestHeaders): string {
+  // Vercel overwrites its own header. Self-hosted headers are untrusted unless
+  // the operator explicitly enables a proxy that replaces them at ingress.
+  const raw = process.env.VERCEL === "1"
+    ? req.headers.get("x-vercel-forwarded-for")
+    : process.env.TRUST_PROXY_HEADERS === "true"
+      ? req.headers.get("x-forwarded-for") ?? req.headers.get("x-real-ip")
+      : null;
+  const address = raw?.trim();
+  // Require one address: an appended chain could retain a client-supplied prefix.
+  if (!address || address.length > 64 || address.includes("%") || !isIP(address)) return "shared";
+  // Equivalent IPv6 spellings must consume the same budget.
+  return isIP(address) === 6 ? new URL(`http://[${address}]/`).hostname : address;
+}
+
 /** Shared database limits survive restarts and multiple server instances. */
 export async function enforceRateLimit(req: RequestHeaders, bucket: string, options: { limit: number; windowMs: number }): Promise<NextResponse | null> {
-  // Self-hosted reverse proxies must overwrite these headers.
-  const address = req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim()
-    || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
-    || req.headers.get("x-real-ip") || "local";
-  const key = createHash("sha256").update(bucket + ":" + address.slice(0, 128)).digest("hex");
+  const key = createHash("sha256").update(bucket + ":" + rateLimitAddress(req)).digest("hex");
   const result = await consumeRateLimitDb(key, bucket, options.limit, options.windowMs);
   if (result.allowed) return null;
   return NextResponse.json({ error: "Too many attempts. Please wait and try again." }, {
@@ -64,6 +76,8 @@ export async function enforceRateLimit(req: RequestHeaders, bucket: string, opti
 export function productionMisconfig(): string[] {
   const problems: string[] = [];
   if (!adminSecret()) problems.push("Set ADMIN_SECRET to a unique random value of at least 32 characters.");
+  if (isProductionMode() && process.env.VERCEL !== "1" && process.env.TRUST_PROXY_HEADERS !== "true")
+    problems.push("Configure a reverse proxy that replaces client-IP headers and set TRUST_PROXY_HEADERS=true. Until then, request limits share one conservative bucket.");
   if (process.env.NEXT_PUBLIC_SUPABASE_URL?.trim()) {
     if (!process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim()) problems.push("Set NEXT_PUBLIC_SUPABASE_ANON_KEY.");
     if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) problems.push("Set the server-only SUPABASE_SERVICE_ROLE_KEY.");

@@ -73,16 +73,16 @@ export function UpiPaymentModal({ order, onClose, onConfirmed }: Props) {
   }, [order.id]);
 
   async function updatePayment(action: "pay" | "check") {
-    if (busy) return;
+    if (busy || !config) return;
     setBusy(true); setError(""); setMessage("");
     try {
       const updated = action === "pay" ? await launchCheckout(order)
-        : config?.provider === "razorpay" ? await checkPayment(order) : await fetchOrder(order.id);
+        : config.provider === "razorpay" ? await checkPayment(order) : await fetchOrder(order.id);
       if (!alive.current) return;
       if (updated.paymentStatus === "paid") {
         if (!confirmed.current) { confirmed.current = true; callbacks.current.onConfirmed(updated); }
       } else {
-        setMessage(config?.provider === "razorpay"
+        setMessage(config.provider === "razorpay"
           ? "Payment is still pending. If money was debited, wait for confirmation and check again before paying."
           : "The shop has not confirmed payment yet. Show the payment reference at the counter.");
       }
@@ -148,7 +148,7 @@ export function UpiPaymentModal({ order, onClose, onConfirmed }: Props) {
           <p className="inline-flex items-center gap-2 text-sm font-bold text-slate-800"><Store className="size-4" /> Pay at the shop counter</p>
           <p className="mt-1 text-xs text-slate-600">Your order is saved. Quote <strong>{order.orderNumber}</strong> at the counter; printing starts after the shop confirms payment.</p>
         </div>
-        <button type="button" onClick={() => updatePayment("check")} disabled={busy}
+        <button type="button" onClick={() => updatePayment("check")} disabled={busy || !config}
           className="mt-3 w-full rounded-2xl border-2 border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 font-bold py-3 inline-flex items-center justify-center gap-2 disabled:opacity-60">
           {busy ? <Loader2 className="size-5 animate-spin" /> : <RefreshCw className="size-4" />} Check payment status
         </button>

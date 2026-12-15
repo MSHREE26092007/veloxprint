@@ -40,6 +40,9 @@ describe("normalizeOrderNumber", () => {
     expect(normalizeOrderNumber("vp-1234")).toBe("VP-1234");
     expect(normalizeOrderNumber("#VP-1234")).toBe("VP-1234");
     expect(normalizeOrderNumber(" 1234 ")).toBe("VP-1234");
+    expect(normalizeOrderNumber(" 12345678 ")).toBe("VP-12345678");
+    expect(normalizeOrderNumber("# 12345678")).toBe("VP-12345678");
+    expect(normalizeOrderNumber("1234567")).toBe("1234567");
   });
 });
 

@@ -76,7 +76,7 @@ export default function TrackPage() {
       <form onSubmit={recover} className="rounded-2xl bg-white border border-slate-200 shadow-sm p-4 space-y-3">
         <h2 className="font-bold flex gap-2 items-center"><KeyRound className="size-4 text-indigo-600" /> Recover a private pickup pass</h2>
         <label className="block text-xs font-bold text-slate-600">Order number
-          <input value={number} onChange={event => setNumber(event.target.value)} placeholder="e.g. VP-8492" required autoComplete="off" maxLength={40} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-3 text-base outline-none focus:border-indigo-400" />
+          <input value={number} onChange={event => setNumber(event.target.value)} placeholder="e.g. VP-12345678" required autoComplete="off" maxLength={40} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-3 text-base outline-none focus:border-indigo-400" />
         </label>
         <label className="block text-xs font-bold text-slate-600">Phone number on the order
           <input value={phone} onChange={event => setPhone(event.target.value)} placeholder="Your 10-digit phone number" inputMode="tel" autoComplete="tel" required maxLength={18} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-3 text-base outline-none focus:border-indigo-400" />

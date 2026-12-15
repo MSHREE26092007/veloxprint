@@ -8,6 +8,18 @@ export function normalizePhone(raw: string): string {
   return d;
 }
 
+/** Exact legacy storage formats used for indexed operator phone searches. */
+export function phoneLookupVariants(raw: string): string[] {
+  const phone = normalizePhone(raw);
+  if (!/^\d{10}$/.test(phone)) return [];
+  const variants = new Set<string>([raw.trim()]);
+  const localForms = [phone, `${phone.slice(0, 5)} ${phone.slice(5)}`, `${phone.slice(0, 5)}-${phone.slice(5)}`];
+  for (const local of localForms) {
+    for (const prefix of ["", "0", "91", "+91", "91 ", "+91 ", "91-", "+91-"]) variants.add(prefix + local);
+  }
+  return [...variants];
+}
+
 /** wa.me number: digits, with 91 prefixed for 10-digit Indian numbers. Empty when invalid. */
 export function whatsappNumber(raw?: string | null): string {
   const d = normalizePhone(raw ?? "");
@@ -41,11 +53,11 @@ export function orderShareText(order: {
   return `VeloxPrint order ${order.orderNumber} (${amt}) — ${where}. Please confirm it's printing.`;
 }
 
-/** Normalize an order number typed by a customer: "vp-1234", "#VP-1234", " 1234 " → "VP-1234". */
+/** Accept current eight-digit numbers and the original four-digit order numbers. */
 export function normalizeOrderNumber(raw: string): string {
-  const s = (raw ?? "").trim().toUpperCase().replace(/^#/, "");
+  const s = (raw ?? "").trim().toUpperCase().replace(/^#\s*/, "");
   if (/^(?:VP|VLX)-[A-Z0-9-]{4,32}$/.test(s)) return s;
-  if (/^\d{4}$/.test(s)) return `VP-${s}`;
+  if (/^(?:\d{4}|\d{8})$/.test(s)) return `VP-${s}`;
   return s;
 }
 

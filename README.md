@@ -24,6 +24,7 @@ There are no fake customer payment confirmations. The default payment mode accep
 
 - Upload **PDF, PNG or JPEG**; export Word and other documents to PDF first.
 - Up to **20 files**, **4 MB combined**, **2,000 PDF pages per file**, and **100 copies** per file. The combined request cap leaves room for multipart metadata within the hosting function's request limit.
+- Images must be **8 megapixels or smaller**. Server inspection also enforces a shared 32 MiB decoded-work budget, limited PDF structural streams, and parser depth/work limits. Very complex files may need splitting or re-exporting. Animated PNGs and uncommon structural PDF compression are rejected with a useful error; inspection does not rasterize PDF page or image content.
 - The server reads the actual file, counts PDF pages, validates page ranges and print options, and recomputes every charge. Client-provided page counts and prices are ignored.
 - Choose B&W/colour, single/double sided, paper, orientation, copies, page selections and finishing.
 - Pickup and delivery both require an active shop that is not closed. Delivery captures the address; the shop arranges delivery.
@@ -42,6 +43,7 @@ The operator enters ADMIN_SECRET to unlock the terminal. It is held for the curr
 The queue supports:
 
 - Viewing uploaded print specifications and delivery addresses.
+- Searching all order history by order number or customer phone, beyond the recent queue.
 - Downloading private documents for printing, using authenticated downloads or short-lived Storage URLs.
 - Confirming cash or independently verified manual UPI payments.
 - Advancing paid orders from **queued → printing → ready**.
@@ -87,7 +89,7 @@ See Razorpay's [Standard Checkout integration steps](https://razorpay.com/docs/p
 
 The server creates a provider order from the saved INR amount in paise. It verifies Checkout and webhook HMAC signatures, then retrieves provider records and requires matching order, amount, INR currency, fully paid order and captured payment. Authorized-only, partial, mismatched or refunded payments cannot satisfy the confirmation checks.
 
-Provider-order binding, payment IDs and webhook events are stored atomically. Replayed callbacks do not regress print status. A **Check payment status** action recovers missed browser callbacks.
+Provider-order binding, payment IDs and webhook events are stored atomically. Replayed callbacks do not regress print status. A **Check payment status** action recovers missed browser callbacks. Reconciliation checks every returned payment attempt, ignores fully refunded attempts, and requires one matching retained capture. Conflicting captures or partially refunded payments require shop review before confirmation.
 
 Endpoint reference:
 
@@ -110,12 +112,13 @@ Refunds are handled in the merchant dashboard. The app rejects an already-refund
 
 Create or choose the correct Supabase project.
 
-For a **new database**, run both migrations in filename order using Supabase SQL Editor with database-owner privileges:
+For a **new database**, run all migrations in filename order using Supabase SQL Editor with database-owner privileges:
 
 1. supabase/migrations/001_schema.sql
 2. supabase/migrations/20261215034643_secure_orders_and_payments.sql
+3. supabase/migrations/20261215042628_fair_document_cleanup_retries.sql
 
-For an **existing VeloxPrint database with 001 already applied**, run only the new migration. It preserves existing orders and documents, adds private-order access and atomic mutation functions, and removes policies that incorrectly treated every authenticated Supabase user as staff.
+For an **existing VeloxPrint database**, run only migrations not already applied. The security migration preserves existing orders and documents, adds private-order access and atomic mutation functions, and removes policies that incorrectly treated every authenticated Supabase user as staff. The cleanup migration adds a retry timestamp and advances the schema version to 3 so repeatedly failing orders cannot monopolize the cleanup batch.
 
 The print-documents bucket is created by the first migration and must remain private. Privileged database operations use a server-only service-role client. Browser clients have no direct read access to orders, items, payment events or request-limit records. The new cleanup flow does not require enabling pg_cron; it uses the authenticated HTTP job described below.
 
@@ -152,11 +155,13 @@ Deploy, unlock /admin/queue, and replace/deactivate the demo hubs. Enter the act
 
 Collection immediately blocks new document downloads through the application and attempts Storage/file deletion. Previously issued Storage URLs expire after 60 seconds; if physical deletion fails, an already issued URL may remain usable until it expires. A failed deletion remains pending rather than being reported as successful.
 
-vercel.json includes a **daily 03:00 UTC** retry job at /api/cron/purge. Vercel sends CRON_SECRET as the Bearer authorization token. Each run retries up to 100 collected orders with pending files. Each order is attempted independently so a failed object cannot block later orders in that batch. The response reports purgedOrders and failedOrders, and returns HTTP 503 if a deletion remains unsuccessful. The terminal also exposes a retry action.
+vercel.json includes a **daily 03:00 UTC** retry job at /api/cron/purge. Vercel sends CRON_SECRET as the Bearer authorization token. Each run retries up to 100 collected orders with pending files, prioritizing never-attempted and least-recently-attempted orders. Every document is attempted independently; persistent failures do not block later documents or monopolize later batches. The response reports purgedOrders and failedOrders, and returns HTTP 503 if a deletion remains unsuccessful. The terminal also exposes a retry action, including for older collected orders.
 
 For more frequent retries, change the cron schedule to a frequency supported by the hosting plan. The old SQL-only purge and its known pg_cron schedule are disabled by the migration: deleting Storage metadata directly is not physical file deletion.
 
-After successful cleanup, original documents are removed from the active Storage bucket or local upload directory. Order metadata remains available for receipts. Configure backups, object versioning and retention to match your shop's promised deletion policy; the application does not erase external backup copies.
+Use a **never-versioned** print-documents bucket. The health check rejects reported ENABLED and SUSPENDED versioning because both retain old object versions; suspending versioning is not sufficient. Older Storage responses may omit this metadata, so verify the setting in the dashboard as well. After successful cleanup, original documents are removed from that bucket or local upload directory. Order metadata remains available for receipts. The application does not erase external backup copies.
+
+If an order-creation response is lost and the database cannot confirm whether it committed, uploaded files are intentionally retained to avoid deleting a valid order's documents. These ambiguous attempts require operator reconciliation in the database and Storage. Automated orphan deletion is not implemented; a safe version needs a durable upload ledger and a transaction fence against delayed creation. A missing response alone is not evidence that a file can be deleted.
 
 ### 5. Readiness and live acceptance
 
@@ -173,9 +178,10 @@ VELOX_DATA_DIR=/absolute/path/on/persistent/disk
 ADMIN_SECRET=
 CRON_SECRET=
 PAYMENTS_PROVIDER=manual
+TRUST_PROXY_HEADERS=true
 ~~~
 
-Run npm run build and npm start behind an HTTPS reverse proxy. Configure the proxy to overwrite client-IP headers used for rate limits, rather than trusting arbitrary incoming headers. Back up and permission the persistent data directory appropriately. Schedule authenticated GET requests to /api/cron/purge for deletion retries.
+Run npm run build and npm start behind an HTTPS reverse proxy. Before enabling TRUST_PROXY_HEADERS, configure the proxy to replace X-Forwarded-For with one verified client IP (not append a chain), and prevent clients from reaching Next.js directly. By default forwarded headers are ignored and requests share a conservative rate-limit bucket. Vercel uses its own verified header automatically. Missing or malformed trusted addresses also use the shared bucket. Back up and permission the persistent data directory appropriately. Schedule authenticated GET requests to /api/cron/purge for deletion retries.
 
 New production databases do not seed demo shops. Create the real hub in the unlocked dashboard.
 
@@ -205,7 +211,7 @@ Unit and integration coverage includes:
 - Real PDF parsing, upload limits, print option/range validation and server price derivation.
 - Customer capability boundaries, recovery, operator authorization and persistent request limits.
 - SQLite transactions, rollback, payment uniqueness/replay, PIN lockouts and deletion failures.
-- Both SQL migrations running in an isolated PostgreSQL-compatible WASM runtime, including restricted RPC privileges.
+- All SQL migrations running in an isolated PostgreSQL-compatible WASM runtime, including restricted RPC privileges and cleanup retry ordering.
 - Razorpay signature, amount, currency, capture, refund, binding and replay checks.
 - Complete local production-server order/payment/printing/handover/deletion flow.
 
@@ -220,5 +226,6 @@ GitHub Actions runs the checks, production build and browser suite on pull reque
 - No client-side privileges for order data. Every customer order request carries its random capability; every operator request carries the shop key.
 - A rate limit is a durable database operation, not an in-memory counter that resets per server instance.
 - PDF.js worker files are copied from the installed dependency during install/build to prevent worker/version mismatches.
+- The server's bounded PDF inspection is tested against the pinned pdf-lib 1.17.1 tokenizer. Review its parser boundaries and run the compressed/malformed-document regressions before upgrading that dependency.
 - Error responses avoid returning credentials, database internals or file storage paths.
 

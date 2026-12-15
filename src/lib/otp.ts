@@ -36,11 +36,11 @@ export function judgeOtp(input: {
   }
 
   if (input.paymentStatus !== "paid") {
-    return { ok: false, reason: "unpaid", attemptsLeft: input.attempts, message: "This order isn't paid yet. Complete the UPI payment first, then hand over with the code." };
+    return { ok: false, reason: "unpaid", attemptsLeft: Math.max(0, OTP_MAX_ATTEMPTS - input.attempts), message: "This order isn't paid yet. Complete the UPI payment first, then hand over with the code." };
   }
 
   if (input.orderStatus !== "ready") {
-    return { ok: false, reason: "not_ready", attemptsLeft: input.attempts, message: "This order is still being prepared. The code works once the shop marks it Ready." };
+    return { ok: false, reason: "not_ready", attemptsLeft: Math.max(0, OTP_MAX_ATTEMPTS - input.attempts), message: "This order is still being prepared. The code works once the shop marks it Ready." };
   }
 
   const ok = /^\d{4}$/.test(input.code) && input.code === input.expected;
@@ -61,3 +61,4 @@ export function nextLock(attemptsAfter: number, now = new Date()): string | null
     ? new Date(now.getTime() + OTP_LOCK_MINUTES * 60_000).toISOString()
     : null;
 }
+

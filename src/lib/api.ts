@@ -80,12 +80,30 @@ export const saveRates = (rates: Rates) =>
 export const saveHub = (hub: Omit<Hub, "id"> & { id?: string }) =>
   fetch("/api/hubs", { method: "PUT", headers: { "Content-Type": "application/json", ...adminHeaders() }, body: JSON.stringify(hub) }).then(r => j<Hub>(r));
 export const fetchOrders = () => fetch("/api/orders", { cache: "no-store", headers: adminHeaders() }).then(r => j<Order[]>(r));
+/** Operator search queries the database, including orders outside the recent queue. */
+export async function searchOperatorOrders(query: string): Promise<Order[]> {
+  const phone = normalizePhone(query);
+  const field = /^[+\d\s()-]+$/.test(query.trim()) && /^\d{10}$/.test(phone) ? "phone" : "number";
+  const value = field === "phone" ? phone : normalizeOrderNumber(query);
+  const response = await fetch(`/api/orders?${field}=${encodeURIComponent(value)}`, { cache: "no-store", headers: adminHeaders() });
+  if (response.status === 404) return [];
+  return j<Order[]>(response);
+}
 export const fetchOrder = (idOrNumber: string) =>
   fetch(`/api/orders?id=${encodeURIComponent(idOrNumber)}`, { cache: "no-store", headers: Object.keys(orderAccessHeaders(idOrNumber)).length ? orderAccessHeaders(idOrNumber) : adminHeaders() }).then(r => j<Order>(r));
 
 /** Recent orders are retrieved with this device's individual order credentials. */
 export async function fetchMyOrders(phone?: string): Promise<Order[]> {
-  const results = await Promise.allSettled(savedOrderAccess().map(saved => fetchOrder(saved.orderNumber)));
+  const saved = savedOrderAccess().slice(0, 50);
+  const results: PromiseSettledResult<Order>[] = new Array(saved.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(4, saved.length) }, async () => {
+    while (next < saved.length) {
+      const index = next++;
+      try { results[index] = { status: "fulfilled", value: await fetchOrder(saved[index].orderNumber) }; }
+      catch (reason) { results[index] = { status: "rejected", reason }; }
+    }
+  }));
   const networkFailure = results.find(result => result.status === "rejected" && (!(result.reason instanceof ApiError) || ![401, 403, 404].includes(result.reason.status)));
   if (networkFailure?.status === "rejected" && !results.some(result => result.status === "fulfilled")) throw networkFailure.reason;
   return results.flatMap(result => result.status === "fulfilled" ? [result.value] : [])

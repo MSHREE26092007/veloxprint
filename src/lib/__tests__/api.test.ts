@@ -35,7 +35,7 @@ describe("private browser order access", () => {
     const request = vi.fn().mockImplementation(() => Promise.resolve(Response.json(order)));
     vi.stubGlobal("fetch", request);
     await api.recoverOrderAccess("vp-12345678", "9876543210", "1234");
-    for (const key of ["vp-12345678", "  #vp-12345678  ", order.id.toUpperCase(), `  ${order.id}  `]) {
+    for (const key of ["vp-12345678", "  #vp-12345678  ", "12345678", order.id.toUpperCase(), `  ${order.id}  `]) {
       expect(api.orderAccessHeaders(key)).toEqual({ "x-velox-order": order.accessToken });
       await api.fetchOrder(key);
       expect(request).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ headers: { "x-velox-order": order.accessToken } }));
@@ -46,5 +46,34 @@ describe("private browser order access", () => {
     const request = vi.fn(); vi.stubGlobal("fetch", request);
     expect(await api.fetchMyOrders("9876543210")).toEqual([]);
     expect(request).not.toHaveBeenCalled();
+  });
+  it("keeps operator search authenticated for normalized phone and order numbers", async () => {
+    const api = await import("../api");
+    api.setAdminSecret("shop-key");
+    const request = vi.fn().mockImplementation(() => Promise.resolve(Response.json([]))); vi.stubGlobal("fetch", request);
+    await api.searchOperatorOrders("+91 98765 43210");
+    expect(request).toHaveBeenLastCalledWith("/api/orders?phone=9876543210", expect.objectContaining({ headers: { "x-velox-admin": "shop-key" } }));
+    await api.searchOperatorOrders("12345678");
+    expect(request).toHaveBeenLastCalledWith("/api/orders?number=VP-12345678", expect.objectContaining({ headers: { "x-velox-admin": "shop-key" } }));
+  });
+  it("loads saved history with bounded requests while retaining successful orders", async () => {
+    const api = await import("../api");
+    const saved = Array.from({ length: 12 }, (_, i) => ({ id: `id-${i}`, orderNumber: `VP-${String(i).padStart(8, "0")}`, token: "x".repeat(43), createdAt: "2026-12-15T08:00:00Z" }));
+    localStorage.setItem("velox_order_access_v1", JSON.stringify(saved));
+    let active = 0; let peak = 0;
+    const request = vi.fn(async (url: string) => {
+      active++; peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 2));
+      active--;
+      const number = new URL(url, "http://localhost").searchParams.get("id");
+      const order = saved.find(value => value.orderNumber === number)!;
+      return order.id === "id-0" ? Response.json({ error: "Expired pass" }, { status: 401 }) : Response.json({ ...order, customerPhone: "9876543210" });
+    });
+    vi.stubGlobal("fetch", request);
+    const orders = await api.fetchMyOrders();
+    expect(request).toHaveBeenCalledTimes(12);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(orders).toHaveLength(11);
+    expect(orders.some(order => order.id === "id-0")).toBe(false);
   });
 });

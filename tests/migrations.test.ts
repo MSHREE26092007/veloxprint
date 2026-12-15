@@ -63,8 +63,8 @@ async function createOrder() {
 
 // Each scenario uses its own order; no tests depend on a previous scenario's state.
 describe("Supabase migrations and restricted database operations", () => {
-  it("installs schema v2 and restricts all eight RPCs to the service role", async () => {
-    expect((await one<{ version: number }>("select public.velox_schema_version() version")).version).toBe(2);
+  it("installs schema v3 and restricts all eight RPCs to the service role", async () => {
+    expect((await one<{ version: number }>("select public.velox_schema_version() version")).version).toBe(3);
     const permissions = await db.query<{ proname: string; anon: boolean; authenticated: boolean; service: boolean }>(`
       select p.proname,
         has_function_privilege('anon',p.oid,'EXECUTE') anon,
@@ -152,6 +152,19 @@ describe("Supabase migrations and restricted database operations", () => {
       expect(verdict.allowed).toBe(i < 2);
       if (i === 2) expect(verdict.retryAfter).toBeGreaterThan(0);
     }
+  });
+
+  it("keeps cleanup attempt times private and selects untried orders before failed retries", async () => {
+    const first = await createOrder(), second = await createOrder();
+    await db.query("update public.orders set order_status='collected' where id in ($1,$2)", [first.order.id, second.order.id]);
+    await db.query("update public.orders set purge_attempted_at=now() where id=$1", [first.order.id]);
+    const sorted = await db.query<{ id: string }>(`
+      select id from public.orders where id in ($1,$2)
+      order by purge_attempted_at asc nulls first,created_at,id
+    `, [first.order.id, second.order.id]);
+    expect(sorted.rows.map(row => row.id)).toEqual([second.order.id, first.order.id]);
+    expect(await one("select has_column_privilege('anon','public.orders','purge_attempted_at','SELECT') anon, has_column_privilege('authenticated','public.orders','purge_attempted_at','UPDATE') authenticated"))
+      .toEqual({ anon: false, authenticated: false });
   });
 
   it("can reapply the upgrade without deleting existing orders", async () => {

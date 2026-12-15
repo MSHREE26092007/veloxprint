@@ -93,6 +93,25 @@ describe("durable order storage", () => {
     expect(blocked.allowed).toBe(false); expect(blocked.retryAfter).toBeGreaterThan(0);
     expect((await repo.consumeRateLimitDb(key, "recovery", 2, 60_000)).allowed).toBe(true);
   });
+
+  it("finds a legacy-formatted phone order older than the newest 200 orders", async () => {
+    const submitted = input(); submitted.customerPhone = "+91 97654 32109";
+    const order = await repo.createOrderDb(submitted);
+    db.prepare("UPDATE orders SET created_at='2000-01-01 00:00:00' WHERE id=?").run(order.id);
+    const unrelated = Array.from({ length: 201 }, () => randomUUID());
+    const insert = db.prepare("INSERT INTO orders(id,order_number,pickup_pin,customer_name,customer_phone) VALUES(?,?,'1234','Unrelated','9123456780')");
+    db.transaction(() => { for (const id of unrelated) insert.run(id, `fixture-${id}`); })();
+    try {
+      const found = await repo.lookupOrdersDb({ phone: "09765432109" });
+      expect(found.map(row => row.id)).toEqual([order.id]);
+      expect(found[0].pickupPin).toBe("");
+      expect(found[0].items).toHaveLength(1);
+      expect(await repo.lookupOrdersDb({ phone: "97654" })).toEqual([]);
+    } finally {
+      const remove = db.prepare("DELETE FROM orders WHERE id=?");
+      db.transaction(() => { for (const id of unrelated) remove.run(id); })();
+    }
+  });
 });
 
 describe("payment, fulfilment and deletion", () => {
@@ -128,8 +147,47 @@ describe("payment, fulfilment and deletion", () => {
   it("does not reuse a payment ID across orders", async () => {
     const one = await repo.createOrderDb(input()); const two = await repo.createOrderDb(input());
     await repo.confirmPayment(one.id, { method: "manual", paymentId: "unique-receipt" });
-    await expect(repo.confirmPayment(two.id, { method: "manual", paymentId: "unique-receipt" })).rejects.toThrow();
+    await expect(repo.confirmPayment(two.id, { method: "manual", paymentId: "unique-receipt" })).rejects.toMatchObject({
+      status: 409, message: "This payment is already recorded for another order. Check the payment reference or contact the shop.",
+    });
     expect((await repo.getOrderDb(two.id))?.paymentStatus).toBe("pending");
+  });
+
+  it("reports a provider order already attached elsewhere without exposing database details", async () => {
+    const one = await repo.createOrderDb(input()), two = await repo.createOrderDb(input());
+    await repo.attachPaymentOrder(one.id, "provider-used-elsewhere");
+    await expect(repo.attachPaymentOrder(two.id, "provider-used-elsewhere")).rejects.toMatchObject({
+      status: 409, message: "This payment order is already linked to another order. Refresh the order or contact the shop.",
+    });
+    expect((await repo.getOrderDb(two.id))?.razorpayOrderId).toBeNull();
+  });
+
+  it.each(["unlink", "stat"] as const)("purges the later file in the same order when the first file's %s fails", async failure => {
+    const submitted = input(), extraId = randomUUID();
+    submitted.items.push({ ...submitted.items[0], id: extraId, fileName: "second.pdf" });
+    submitted.files.push({ ...submitted.files[0], itemId: extraId, name: "second.pdf" });
+    const order = await repo.createOrderDb(submitted);
+    await repo.confirmPayment(order.id, { method: "manual", paymentId: `manual_${randomUUID()}` });
+    await repo.setOrderStatusDb(order.id, "printing"); await repo.setOrderStatusDb(order.id, "ready");
+    const firstPath = path.join(directory, "uploads", order.items[0].storagePath!);
+    const originalUnlink = fs.unlinkSync, originalStat = fs.statSync;
+    const denied = Object.assign(new Error("Permission denied"), { code: "EACCES" });
+    const unlink = vi.spyOn(fs, "unlinkSync").mockImplementation(file => {
+      if (failure === "unlink" && String(file) === firstPath) throw denied;
+      originalUnlink(file);
+    });
+    const stat = vi.spyOn(fs, "statSync").mockImplementation(((file: fs.PathLike, options?: Parameters<typeof fs.statSync>[1]) => {
+      if (failure === "stat" && String(file) === firstPath) throw denied;
+      return originalStat(file, options);
+    }) as typeof fs.statSync);
+    try {
+      const handover = await repo.verifyHandoverDb(order.id, order.pickupPin);
+      expect(handover.ok).toBe(true);
+      expect(handover.order?.items.map(item => item.isFilePurged)).toEqual([false, true]);
+      expect(fs.existsSync(path.join(directory, "uploads", order.items[1].storagePath!))).toBe(false);
+      expect(await repo.purgeExpiredFilesDb()).toEqual({ purged: 0, failed: 1 });
+    } finally { unlink.mockRestore(); stat.mockRestore(); }
+    expect(await repo.purgeExpiredFilesDb()).toEqual({ purged: 1, failed: 0 });
   });
 
   it("continues cleanup when an earlier order's document cannot be deleted", async () => {
@@ -168,5 +226,32 @@ describe("payment, fulfilment and deletion", () => {
     unlink.mockRestore();
     expect((await repo.purgeExpiredFilesDb()).purged).toBeGreaterThan(0);
     expect((await repo.getOrderDb(order.id))?.items[0].isFilePurged).toBe(true);
+  });
+
+  it("rotates persistent failures so later orders are reached after the 100-order batch", async () => {
+    const ids = Array.from({ length: 101 }, () => randomUUID());
+    const insertOrder = db.prepare("INSERT INTO orders(id,order_number,pickup_pin,customer_name,customer_phone,order_status,created_at) VALUES(?,?,'1234','Cleanup fixture','9123456780','collected',?)");
+    const insertItem = db.prepare("INSERT INTO order_items(id,order_id,file_name,file_storage_path) VALUES(?,?,'fixture.pdf',?)");
+    db.transaction(() => {
+      for (const [index, id] of ids.entries()) {
+        insertOrder.run(id, `cleanup-${id}`, index < 100 ? "2000-01-01 00:00:00" : "2001-01-01 00:00:00");
+        insertItem.run(randomUUID(), id, `${id}/${index < 100 ? "poison" : "absent"}.pdf`);
+      }
+    })();
+    const originalStat = fs.statSync;
+    const stat = vi.spyOn(fs, "statSync").mockImplementation(((file: fs.PathLike, options?: Parameters<typeof fs.statSync>[1]) => {
+      if (String(file).endsWith("/poison.pdf")) throw Object.assign(new Error("Unavailable"), { code: "EACCES" });
+      return originalStat(file, options);
+    }) as typeof fs.statSync);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await repo.purgeExpiredFilesDb()).toEqual({ purged: 0, failed: 100 });
+      expect(await repo.purgeExpiredFilesDb()).toEqual({ purged: 1, failed: 99 });
+      expect((await repo.getOrderDb(ids[100]))?.items[0].isFilePurged).toBe(true);
+    } finally {
+      stat.mockRestore(); log.mockRestore();
+      const remove = db.prepare("DELETE FROM orders WHERE id=?");
+      db.transaction(() => { for (const id of ids) remove.run(id); })();
+    }
   });
 });

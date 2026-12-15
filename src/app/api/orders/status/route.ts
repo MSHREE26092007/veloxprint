@@ -8,7 +8,7 @@ export async function PATCH(req: NextRequest) {
   try {
     if (!isOperatorAuthorized(req)) return json({ error: "Unlock the shop terminal first." }, 401);
     const body = await readJson(req);
-    if (typeof body.orderId !== "string" || !["queued", "printing", "ready", "collected"].includes(String(body.status)))
+    if (typeof body.orderId !== "string" || typeof body.status !== "string" || !["queued", "printing", "ready", "collected"].includes(body.status))
       return json({ error: "orderId and a valid status are required." }, 400);
     if (body.status === "collected") return json({ error: "Complete handover with the customer's PIN." }, 409);
     const order = await getOrderDb(body.orderId);

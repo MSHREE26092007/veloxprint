@@ -2,7 +2,7 @@ import "server-only";
 import { randomInt, randomUUID } from "node:crypto";
 import { createServiceSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
 import { computeBill, itemTotal, type Rates } from "@/lib/pricing";
-import { normalizePhone } from "@/lib/customer";
+import { normalizePhone, phoneLookupVariants } from "@/lib/customer";
 import type { Order, OrderItem, PrintHub } from "@/types/print";
 import type { OtpVerdict } from "@/lib/otp";
 import type { PaymentConfirmation } from "./orders";
@@ -24,7 +24,7 @@ interface ItemRow {
   id: string; order_id: string; file_name: string; file_storage_path: string | null; detected_pages: number;
   page_range: string; billable_pages: number; color_mode: OrderItem["colorMode"]; sides: OrderItem["sides"];
   paper_type: OrderItem["paperType"]; orientation: OrderItem["orientation"]; binding: OrderItem["binding"];
-  copies: number; item_total: number; is_file_purged: boolean;
+  copies: number; item_total: number; is_file_purged: boolean; created_at?: string;
 }
 function shape(o: OrderRow, items: ItemRow[]): Order {
   return {
@@ -47,17 +47,44 @@ async function service() {
   if (!client) throw new Error("Supabase is not configured");
   return client;
 }
-function fail(error: { message: string; code?: string } | null) {
+function fail(error: { message: string; code?: string } | null, duplicateMessage?: string) {
   if (!error) return;
   if (error.code === "P0001") throw new ApiError(error.message, 409);
+  // PostgreSQL details may contain private values and SQL identifiers. Only
+  // application-owned messages are safe to send back for constraint conflicts.
+  if (error.code?.startsWith("23")) {
+    const message = error.code === "23505"
+      ? duplicateMessage ?? "A matching record already exists. Refresh and try again."
+      : error.code === "23503"
+        ? "A linked record is no longer available. Refresh and try again."
+        : "Some details are missing or invalid. Check your entries and try again.";
+    throw new ApiError(message, 409);
+  }
   throw new Error(`Database operation failed: ${error.message}`);
 }
 async function fetchItems(ids: string[]): Promise<ItemRow[]> {
   if (!ids.length) return [];
   const sb = await service();
-  const { data, error } = await sb.from("order_items").select("*").in("order_id", ids).order("created_at");
-  fail(error);
-  return (data ?? []) as ItemRow[];
+  const allowedOrders = new Set(ids);
+  const items: ItemRow[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    let query = sb.from("order_items").select("*").in("order_id", ids).order("id", { ascending: true }).limit(500);
+    if (cursor) query = query.gt("id", cursor);
+    const { data, error } = await query; fail(error);
+    const page = (data ?? []) as ItemRow[];
+    if (!page.length) break;
+    for (const item of page) {
+      if (typeof item.id !== "string" || !allowedOrders.has(item.order_id) || (cursor !== undefined && item.id <= cursor)) {
+        throw new Error("Document listing did not advance safely. Please retry.");
+      }
+      cursor = item.id;
+      items.push(item);
+    }
+    // The server may cap responses below our requested page size. Only an
+    // empty page proves this cursor has reached the end of the matching rows.
+  }
+  return items.sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? "") || a.id.localeCompare(b.id));
 }
 
 export async function listHubs(includeInactive = false): Promise<PrintHub[]> {
@@ -139,7 +166,15 @@ export async function getOrderDb(key: string): Promise<Order | null> {
 export async function lookupOrdersDb(q: { number?: string; phone?: string }): Promise<Order[]> {
   if (q.number) { const order = await getOrderDb(q.number); return order ? [order] : []; }
   if (!q.phone) return [];
-  return (await listOrdersDb()).filter(o => normalizePhone(o.customerPhone) === normalizePhone(q.phone!)).map(o => ({ ...o, pickupPin: "" }));
+  const variants = phoneLookupVariants(q.phone);
+  if (!variants.length) return [];
+  if (mode === "local") return (await import("./orders")).listOrdersByPhone(q.phone);
+  const sb = await service();
+  const { data, error } = await sb.from("orders").select(ORDER_COLS).in("customer_phone", variants)
+    .order("created_at", { ascending: false }).limit(200); fail(error);
+  const orders = (data ?? []) as OrderRow[];
+  const items = await fetchItems(orders.map(o => o.id));
+  return orders.map(o => ({ ...shape(o, items.filter(i => i.order_id === o.id)), pickupPin: "" }));
 }
 export async function getOrderAccessHashDb(id: string): Promise<string | null> {
   if (mode === "local") return (await import("./orders")).getOrderAccessHash(id);
@@ -244,7 +279,8 @@ export async function createOrderDb(input: CreateInput): Promise<Order> {
 
 export async function attachPaymentOrder(id: string, providerOrderId: string): Promise<Order> {
   if (mode === "local") return (await import("./orders")).attachPaymentOrder(id, providerOrderId);
-  const sb = await service(); const { error } = await sb.rpc("velox_attach_payment_order", { p_id: id, p_provider_order_id: providerOrderId }); fail(error);
+  const sb = await service(); const { error } = await sb.rpc("velox_attach_payment_order", { p_id: id, p_provider_order_id: providerOrderId });
+  fail(error, "This payment order is already linked to another order. Refresh the order or contact the shop.");
   const order = await getOrderDb(id); if (!order) throw new ApiError("Order not found", 404); return order;
 }
 export async function getOrderByPaymentOrder(providerOrderId: string): Promise<Order | null> {
@@ -257,7 +293,7 @@ export async function confirmPayment(id: string, input: PaymentConfirmation): Pr
   const sb = await service(); const { error } = await sb.rpc("velox_confirm_payment", {
     p_id: id, p_provider_order_id: input.providerOrderId ?? null, p_payment_id: input.paymentId,
     p_method: input.method, p_event_id: input.eventId ?? null,
-  }); fail(error);
+  }); fail(error, "This payment is already recorded for another order. Check the payment reference or contact the shop.");
   const order = await getOrderDb(id); if (!order) throw new ApiError("Order not found", 404); return order;
 }
 /** Kept for trusted operator integrations; public callers must use the guarded payment endpoints. */
@@ -293,18 +329,33 @@ export async function purgeOrderDb(id: string) {
   const order = await getOrderDb(id);
   if (!order || order.orderStatus !== "collected") throw new ApiError("Only collected orders can be purged", 409);
   const sb = await service();
+  const { error: attemptError } = await sb.from("orders").update({ purge_attempted_at: new Date().toISOString() }).eq("id", id); fail(attemptError);
   const pending = order.items.filter(i => !i.isFilePurged);
-  const paths = pending.map(i => i.storagePath).filter((p): p is string => Boolean(p));
-  if (paths.length) { const { error } = await sb.storage.from(BUCKET).remove(paths); if (error) throw new Error("File deletion is pending; retry cleanup"); }
-  if (pending.length) {
-    const { error } = await sb.from("order_items").update({ is_file_purged: true, file_storage_path: null }).in("id", pending.map(i => i.id)); fail(error);
+  let failed = 0;
+  for (const item of pending) {
+    try {
+      if (item.storagePath) {
+        const bucket = sb.storage.from(BUCKET);
+        const { data, error } = await bucket.remove([item.storagePath]);
+        if (error) throw new Error("Document deletion is pending");
+        if (!data?.some(file => file.name === item.storagePath)) {
+          // An empty/partial delete response is not proof of removal. exists()
+          // returns false only for a missing key; permission/network errors throw.
+          const { data: exists } = await bucket.exists(item.storagePath);
+          if (exists !== false) throw new Error("Document deletion is pending");
+        }
+      }
+      const { error } = await sb.from("order_items").update({ is_file_purged: true, file_storage_path: null }).eq("id", item.id); fail(error);
+    } catch { failed++; }
   }
+  if (failed) throw new Error("Some documents could not be removed. Retry cleanup.");
 }
 export interface PurgeResult { purged: number; failed: number }
 export async function purgeExpiredFilesDb(): Promise<PurgeResult> {
   if (mode === "local") return (await import("./orders")).purgeExpired();
   const sb = await service();
-  const { data, error } = await sb.from("orders").select("id,order_items!inner(is_file_purged)").eq("order_status", "collected").eq("order_items.is_file_purged", false).limit(100); fail(error);
+  const { data, error } = await sb.from("orders").select("id,order_items!inner(is_file_purged)").eq("order_status", "collected").eq("order_items.is_file_purged", false)
+    .order("purge_attempted_at", { ascending: true, nullsFirst: true }).order("created_at", { ascending: true }).order("id").limit(100); fail(error);
   const ids = (data ?? []).map(o => o.id as string);
   let purged = 0, failed = 0;
   for (const id of ids) {
@@ -336,14 +387,19 @@ export async function consumeRateLimitDb(key: string, bucket: string, limit: num
 export async function checkBackendHealthDb(): Promise<{ ok: boolean; problems: string[] }> {
   const problems: string[] = [];
   try {
-    if (mode === "local") { const db = (await import("./db")).default; db.prepare("SELECT access_token_hash,razorpay_order_id FROM orders LIMIT 1").all(); }
+    if (mode === "local") { const db = (await import("./db")).default; db.prepare("SELECT access_token_hash,razorpay_order_id,purge_attempted_at FROM orders LIMIT 1").all(); }
     else {
       const sb = await service();
       const { data: version, error: versionError } = await sb.rpc("velox_schema_version");
-      if (versionError || version !== 2) problems.push("Apply all Supabase migrations, including secure orders and payments.");
+      if (versionError || version !== 3) problems.push("Apply all Supabase migrations, including fair document cleanup retries.");
       const { data: bucket, error: bucketError } = await sb.storage.getBucket(BUCKET);
       if (bucketError || !bucket) problems.push("Create the private print-documents Storage bucket.");
-      else if (bucket.public) problems.push("The print-documents bucket must be private.");
+      else {
+        if (bucket.public) problems.push("The print-documents bucket must be private.");
+        if (bucket.versioning_status === "ENABLED" || bucket.versioning_status === "SUSPENDED") {
+          problems.push("Use an unversioned print-documents bucket. Enabled or suspended versioning retains deleted document versions.");
+        }
+      }
     }
     await getRatesDb();
     const hubs = await listHubs();

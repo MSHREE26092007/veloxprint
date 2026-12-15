@@ -5,7 +5,7 @@ import path from "node:path";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { Order, OrderItem } from "@/types/print";
 import { computeBill, itemTotal, type Rates } from "@/lib/pricing";
-import { normalizePhone } from "@/lib/customer";
+import { normalizePhone, phoneLookupVariants } from "@/lib/customer";
 import { judgeOtp, nextLock, type OtpVerdict } from "@/lib/otp";
 import { ApiError } from "./http";
 
@@ -59,7 +59,11 @@ export function getOrderByNumber(number: string): Order | null {
   return o ? shape(o, itemsFor(o.id)) : null;
 }
 export function listOrdersByPhone(phone: string): Order[] {
-  return listOrders().filter(o => normalizePhone(o.customerPhone) === phone).map(o => ({ ...o, pickupPin: "" }));
+  const variants = phoneLookupVariants(phone);
+  if (!variants.length) return [];
+  const rows = db.prepare(`${ORDER_SELECT} WHERE o.customer_phone IN (${variants.map(() => "?").join(",")})
+    ORDER BY o.created_at DESC,o.rowid DESC LIMIT 200`).all(...variants) as OrderRow[];
+  return rows.map(o => ({ ...shape(o, itemsFor(o.id)), pickupPin: "" }));
 }
 export function getOrderAccessHash(id: string): string | null { return row(id)?.access_token_hash ?? null; }
 
@@ -166,6 +170,9 @@ export function attachPaymentOrder(id: string, providerOrderId: string): Order {
   db.transaction(() => {
     const o = requiredRow(id);
     if (!o.razorpay_order_id && o.payment_status !== "paid") {
+      if (db.prepare("SELECT 1 FROM orders WHERE razorpay_order_id=? AND id<>?").get(providerOrderId, id)) {
+        throw new ApiError("This payment order is already linked to another order. Refresh the order or contact the shop.", 409);
+      }
       db.prepare("UPDATE orders SET razorpay_order_id=?,updated_at=datetime('now') WHERE id=? AND razorpay_order_id IS NULL")
         .run(providerOrderId, id);
     }
@@ -184,6 +191,9 @@ export function confirmPayment(id: string, input: PaymentConfirmation): Order {
     }
     if (o.payment_status === "paid" && (o.payment_id !== input.paymentId || o.payment_method !== input.method)) {
       throw new ApiError("This order already has a different confirmed payment", 409);
+    }
+    if (db.prepare("SELECT 1 FROM orders WHERE payment_id=? AND id<>?").get(input.paymentId, id)) {
+      throw new ApiError("This payment is already recorded for another order. Check the payment reference or contact the shop.", 409);
     }
     if (input.eventId) {
       const event = db.prepare("SELECT order_id,payment_id FROM payment_events WHERE event_id=?").get(input.eventId) as { order_id: string; payment_id: string } | undefined;
@@ -234,18 +244,30 @@ export function verifyHandover(id: string, code: string): OtpVerdict {
 /** Never report deletion before the file is actually removed. Missing files are already purged. */
 export function purgeOrderFiles(id: string) {
   if (requiredRow(id).order_status !== "collected") throw new ApiError("Only collected orders can be purged", 409);
+  db.prepare("UPDATE orders SET purge_attempted_at=? WHERE id=?").run(new Date().toISOString(), id);
+  let failed = 0;
   for (const item of itemsFor(id).filter(i => !i.is_file_purged)) {
-    if (item.file_storage_path) {
-      const file = filePathOnDisk(item.file_storage_path);
-      if (file) fs.unlinkSync(file);
-    }
-    db.prepare("UPDATE order_items SET is_file_purged=1,file_storage_path=NULL WHERE id=?").run(item.id);
+    try {
+      if (item.file_storage_path) {
+        const file = filePathOnDisk(item.file_storage_path);
+        if (file) {
+          try { fs.unlinkSync(file); }
+          catch (error) { if (!isMissingFile(error)) throw error; }
+        }
+      }
+      db.prepare("UPDATE order_items SET is_file_purged=1,file_storage_path=NULL WHERE id=?").run(item.id);
+    } catch { failed++; }
   }
   const dir = path.join(UPLOADS_DIR, id);
-  if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+  try {
+    if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+  } catch { /* An empty directory contains no documents and can be removed later. */ }
+  if (failed) throw new Error("Some documents could not be removed. Retry cleanup.");
 }
 export function purgeExpired(): { purged: number; failed: number } {
-  const ids = db.prepare("SELECT DISTINCT o.id FROM orders o JOIN order_items i ON i.order_id=o.id WHERE o.order_status='collected' AND i.is_file_purged=0 LIMIT 100").all() as { id: string }[];
+  const ids = db.prepare(`SELECT o.id FROM orders o WHERE o.order_status='collected'
+    AND EXISTS(SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.is_file_purged=0)
+    ORDER BY o.purge_attempted_at ASC,o.created_at ASC,o.id ASC LIMIT 100`).all() as { id: string }[];
   let purged = 0, failed = 0;
   for (const { id } of ids) {
     try { purgeOrderFiles(id); purged++; }
@@ -257,13 +279,18 @@ export function filePathOnDisk(rel: string): string | null {
   const root = path.resolve(UPLOADS_DIR) + path.sep;
   const resolved = path.resolve(UPLOADS_DIR, rel);
   if (!resolved.startsWith(root)) throw new Error("Invalid document path");
-  return fs.existsSync(resolved) ? resolved : null;
+  try { fs.statSync(resolved); return resolved; }
+  catch (error) { if (isMissingFile(error)) return null; throw error; }
+}
+function isMissingFile(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 export function fileBytes(itemId: string): { name: string; bytes: Buffer } | null {
   const item = db.prepare("SELECT i.* FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.id=? AND o.order_status!='collected'").get(itemId) as ItemRow | undefined;
   if (!item?.file_storage_path || item.is_file_purged) return null;
   const file = filePathOnDisk(item.file_storage_path);
-  return file ? { name: item.file_name, bytes: fs.readFileSync(file) } : null;
+  // Customer uploads live on the runtime data disk and are never build assets.
+  return file ? { name: item.file_name, bytes: fs.readFileSync(/* turbopackIgnore: true */ file) } : null;
 }
 export function consumeRateLimit(key: string, bucket: string, limit: number, windowMs: number) {
   return db.transaction(() => {

@@ -102,9 +102,11 @@ function parseOrder(value: unknown): ProviderOrder {
 function parsePayment(value: unknown): ProviderPayment {
   if (!record(value) || typeof value.id !== "string" || !PAYMENT_ID.test(value.id)
     || typeof value.order_id !== "string" || !ORDER_ID.test(value.order_id)
-    || typeof value.amount !== "number" || typeof value.currency !== "string"
-    || typeof value.status !== "string" || typeof value.captured !== "boolean"
-    || typeof value.amount_refunded !== "number") {
+    || typeof value.amount !== "number" || !Number.isSafeInteger(value.amount) || value.amount < 1
+    || typeof value.currency !== "string" || typeof value.status !== "string"
+    || !["created", "authorized", "captured", "refunded", "failed"].includes(value.status)
+    || typeof value.captured !== "boolean" || typeof value.amount_refunded !== "number"
+    || !Number.isSafeInteger(value.amount_refunded) || value.amount_refunded < 0 || value.amount_refunded > value.amount) {
     throw new PaymentError("Payment provider returned an invalid payment. Please try again.", 502);
   }
   return value as unknown as ProviderPayment;
@@ -225,15 +227,62 @@ export async function verifyCheckout(order: Order, result: CheckoutResponse): Pr
   return confirmCaptured(order, result.razorpay_payment_id);
 }
 
+function paymentReviewRequired() {
+  return new PaymentError("Payment records need review by the shop. Please contact the counter before paying again.", 409);
+}
+
+/** Inspect the complete collection before selecting a payment or making any database change. */
+function reconciliationPayment(order: Order, values: unknown[]): ProviderPayment | null {
+  const payments = values.map(parsePayment);
+  const amount = toPaise(order.totalAmount);
+  const distinct = new Map<string, ProviderPayment>();
+  for (const payment of payments) {
+    if (payment.order_id !== order.razorpayOrderId || payment.amount !== amount || payment.currency !== "INR") {
+      throw paymentReviewRequired();
+    }
+    const previous = distinct.get(payment.id);
+    // Repeated identical entries describe one payment. Conflicting snapshots cannot be ordered safely.
+    if (previous && (previous.status !== payment.status || previous.captured !== payment.captured
+      || previous.amount_refunded !== payment.amount_refunded)) throw paymentReviewRequired();
+    distinct.set(payment.id, payment);
+  }
+
+  const captured: ProviderPayment[] = [];
+  let refunded = false;
+  for (const payment of distinct.values()) {
+    const captureState = payment.status === "captured";
+    const refundState = payment.status === "refunded";
+    if ((captureState && !payment.captured) || (!captureState && !refundState && payment.captured)
+      || (!captureState && !refundState && payment.amount_refunded !== 0)
+      || (refundState && payment.amount_refunded !== payment.amount)) throw paymentReviewRequired();
+
+    if (payment.amount_refunded === payment.amount) {
+      // A fully refunded duplicate/late attempt must not mask a separate, valid capture.
+      refunded = true;
+      continue;
+    }
+    // A partial refund leaves money retained on another payment; do not silently ignore it.
+    if (payment.amount_refunded > 0) throw paymentReviewRequired();
+    if (captureState) captured.push(payment);
+  }
+  // This checkout disables partial payments. Multiple retained captures need human reconciliation.
+  if (captured.length > 1) throw paymentReviewRequired();
+  if (captured.length === 1) return captured[0];
+  if (refunded) throw new PaymentError("This payment was refunded. Please contact the shop before paying again.", 409);
+  return null;
+}
+
 export async function reconcilePayment(order: Order): Promise<Order> {
   if (order.paymentStatus === "paid" || !order.razorpayOrderId) return order;
   if (!ORDER_ID.test(order.razorpayOrderId)) throw new PaymentError("Invalid payment reference.");
   const response = await providerRequest(`/orders/${order.razorpayOrderId}/payments`);
   if (!record(response) || !Array.isArray(response.items)) throw new PaymentError("Payment lookup failed. Please try again.", 502);
-  for (const value of response.items) {
-    const payment = parsePayment(value);
-    if (payment.status === "captured") return confirmCaptured(order, payment.id);
+  if (response.count !== undefined && (!Number.isSafeInteger(response.count) || response.count !== response.items.length)) {
+    throw new PaymentError("Payment lookup returned incomplete records. Please try again.", 502);
   }
+  const payment = reconciliationPayment(order, response.items);
+  // Re-read the chosen payment and order: capture or refund state may have changed since the list request.
+  if (payment) return confirmCaptured(order, payment.id);
   return (await getOrderDb(order.id)) ?? order;
 }
 

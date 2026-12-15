@@ -11,19 +11,25 @@ const initialHeader: { hubs: Hub[]; pending: number; activeOrder: string | null;
 let cache = initialHeader;
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
+let refreshing = false;
 
 async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
   try {
     const hubs = await fetchHubs();
     let pending = 0;
-    if (getAdminSecret()) {
+    const secret = getAdminSecret();
+    if (secret) {
       try { pending = (await fetchOrders()).filter(order => order.paymentStatus === "paid" && order.orderStatus !== "collected").length; } catch { /* Locked terminals do not expose queue information. */ }
     }
+    if (secret !== getAdminSecret()) pending = 0;
     let selectedHubId: string | null = null;
     try { selectedHubId = localStorage.getItem("velox_hub"); } catch { /* Optional preference. */ }
     cache = { hubs, pending, activeOrder: savedOrderAccess()[0]?.orderNumber ?? null, selectedHubId };
     listeners.forEach(listener => listener());
   } catch { /* The builder displays actionable availability errors. */ }
+  finally { refreshing = false; }
 }
 
 function subscribeHeader(listener: () => void) {

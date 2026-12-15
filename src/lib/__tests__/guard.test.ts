@@ -37,6 +37,32 @@ describe("private order and operator access", () => {
     const response = await enforceRateLimit(req(), "recovery", { limit: 5, windowMs: 60_000 });
     expect(response?.status).toBe(429); expect(response?.headers.get("retry-after")).toBe("60");
   });
+  it("does not let client-supplied IP headers create fresh budgets by default", async () => {
+    vi.stubEnv("VERCEL", ""); vi.stubEnv("TRUST_PROXY_HEADERS", "false");
+    vi.mocked(consumeRateLimitDb).mockResolvedValue({ allowed: true, retryAfter: 0 });
+    for (const address of ["203.0.113.1", "203.0.113.2"])
+      await enforceRateLimit(req({ "x-forwarded-for": address, "x-real-ip": address, "x-vercel-forwarded-for": address }), "recover", { limit: 5, windowMs: 60_000 });
+    expect(vi.mocked(consumeRateLimitDb).mock.calls[0][0]).toBe(vi.mocked(consumeRateLimitDb).mock.calls[1][0]);
+  });
+  it("uses Vercel's verified address without falling back to a forged header", async () => {
+    vi.stubEnv("VERCEL", "1"); vi.stubEnv("TRUST_PROXY_HEADERS", "false");
+    vi.mocked(consumeRateLimitDb).mockResolvedValue({ allowed: true, retryAfter: 0 });
+    for (const spoofed of ["203.0.113.1", "203.0.113.2"])
+      await enforceRateLimit(req({ "x-forwarded-for": spoofed, "x-vercel-forwarded-for": "198.51.100.1" }), "recover", { limit: 5, windowMs: 60_000 });
+    expect(vi.mocked(consumeRateLimitDb).mock.calls[0][0]).toBe(vi.mocked(consumeRateLimitDb).mock.calls[1][0]);
+    await enforceRateLimit(req({ "x-vercel-forwarded-for": "198.51.100.2" }), "recover", { limit: 5, windowMs: 60_000 });
+    expect(vi.mocked(consumeRateLimitDb).mock.calls[0][0]).not.toBe(vi.mocked(consumeRateLimitDb).mock.calls[2][0]);
+  });
+  it("requires a single trusted proxy address and canonicalizes IPv6", async () => {
+    vi.stubEnv("VERCEL", ""); vi.stubEnv("TRUST_PROXY_HEADERS", "true");
+    vi.mocked(consumeRateLimitDb).mockResolvedValue({ allowed: true, retryAfter: 0 });
+    for (const address of ["2001:db8:0:0::1", "2001:db8::1", "spoofed, 203.0.113.1", "invalid"])
+      await enforceRateLimit(req({ "x-forwarded-for": address }), "recover", { limit: 5, windowMs: 60_000 });
+    const calls = vi.mocked(consumeRateLimitDb).mock.calls;
+    expect(calls[0][0]).toBe(calls[1][0]);
+    expect(calls[2][0]).toBe(calls[3][0]);
+    expect(calls[0][0]).not.toBe(calls[2][0]);
+  });
   it("keeps scheduled deletion private", () => {
     vi.stubEnv("CRON_SECRET", secret);
     expect(isCronAuthorized(req())).toBe(false);
