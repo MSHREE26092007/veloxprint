@@ -26,10 +26,10 @@ describe("whatsappNumber / whatsappUrl", () => {
 });
 
 describe("orderShareText", () => {
-  it("includes order number, PIN and amount for pickup", () => {
+  it("shares order details without exposing the handover PIN", () => {
     const t = orderShareText({ orderNumber: "VP-1234", pickupPin: "4829", totalAmount: 56, hubName: "Campus Gate Hub", fulfillmentType: "pickup" });
     expect(t).toContain("VP-1234");
-    expect(t).toContain("4829");
+    expect(t).not.toContain("4829");
     expect(t).toContain("₹56");
     expect(t).toContain("Campus Gate Hub");
   });
@@ -40,5 +40,9 @@ describe("normalizeOrderNumber", () => {
     expect(normalizeOrderNumber("vp-1234")).toBe("VP-1234");
     expect(normalizeOrderNumber("#VP-1234")).toBe("VP-1234");
     expect(normalizeOrderNumber(" 1234 ")).toBe("VP-1234");
+    expect(normalizeOrderNumber(" 12345678 ")).toBe("VP-12345678");
+    expect(normalizeOrderNumber("# 12345678")).toBe("VP-12345678");
+    expect(normalizeOrderNumber("1234567")).toBe("1234567");
   });
 });
+

@@ -12,7 +12,12 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "public/pdf.worker.min.mjs",
+    "test-results/**",
+    "playwright-report/**",
+    ".e2e-data/**",
   ]),
 ]);
 
 export default eslintConfig;
+

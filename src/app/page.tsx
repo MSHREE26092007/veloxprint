@@ -1,11 +1,12 @@
-﻿"use client";
+"use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Image from "next/image";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   UploadCloud, FileText, FileImage, FileType2, Minus, Plus, Trash2,
-  MapPin, Bike, Store, ShieldCheck, ChevronDown, Loader2, Sparkles,
+  MapPin, Bike, Store, ChevronDown, Loader2, Sparkles,
   Lock, ArrowRight, CheckCircle2, AlertCircle, SlidersHorizontal,
   Navigation, Crosshair,
 } from "lucide-react";
@@ -14,8 +15,9 @@ import {
   BINDING_LABELS, DEFAULT_RATES, computeBill, inr, inrShort, itemTotal, parsePageRange,
   type Binding, type ColorMode, type Orientation, type PaperType, type Rates, type Sides,
 } from "@/lib/pricing";
-import { ACCEPTED_EXT, MAX_FILE_BYTES, detectPages, fileKind, fileThumbnail } from "@/lib/pdfParser";
+import { ACCEPTED_EXT, MAX_FILE_BYTES, MAX_TOTAL_FILE_BYTES, MAX_FILES, detectPages, fileKind, fileThumbnail } from "@/lib/pdfParser";
 import { fetchHubs, fetchRates, createOrder, type Hub } from "@/lib/api";
+import { normalizePhone } from "@/lib/customer";
 import { makeSamplePdf } from "@/lib/samplePdf";
 import { UpiPaymentModal } from "@/components/UpiPaymentModal";
 import type { Order } from "@/types/print";
@@ -26,6 +28,7 @@ interface UiFile {
   name: string;
   pages: number | null;
   thumb: string | null;
+  error: string | null;
   pageRange: string;
   rangeError: boolean;
   colorMode: ColorMode;
@@ -77,46 +80,62 @@ export default function HomePage() {
   const [address, setAddress] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  const [applyGst, setApplyGst] = useState(false);
+  const [configReady, setConfigReady] = useState(false);
+  const [configLoading, setConfigLoading] = useState(true);
   const [placing, setPlacing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sampleBusy, setSampleBusy] = useState(false);
   const [payOrder, setPayOrder] = useState<Order | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    fetchRates().then(setRates);
-    fetchHubs().then(h => {
-      setHubs(h);
-      const saved = localStorage.getItem("velox_hub");
-      setHubId(h.find(x => x.id === saved)?.id ?? h[0]?.id ?? "");
-    });
-    const savedName = localStorage.getItem("velox_name"); if (savedName) setName(savedName);
-    const savedPhone = localStorage.getItem("velox_phone"); if (savedPhone) setPhone(savedPhone);
+  const addingFiles = useRef(false);
+  const fileState = useRef(files);
+  useEffect(() => { fileState.current = files; }, [files]);
+  useEffect(() => () => {
+    fileState.current.forEach(file => { if (file.thumb?.startsWith("blob:")) URL.revokeObjectURL(file.thumb); });
   }, []);
 
+  const loadConfiguration = useCallback(() => Promise.all([fetchRates(), fetchHubs()]).then(([currentRates, currentHubs]) => {
+      setRates(currentRates); setHubs(currentHubs);
+      let saved: string | null = null;
+      try { saved = localStorage.getItem("velox_hub"); } catch { /* Optional preference. */ }
+      setHubId(current => currentHubs.find(h => h.id === current && h.is_active && h.store_status !== "closed")?.id
+        ?? currentHubs.find(h => h.id === saved && h.is_active && h.store_status !== "closed")?.id
+        ?? currentHubs.find(h => h.is_active && h.store_status !== "closed")?.id ?? "");
+      setConfigReady(true);
+    }).catch(cause => {
+      setConfigReady(false);
+      setError(cause instanceof Error ? cause.message : "Could not load current prices and shops. Please retry.");
+    }).finally(() => setConfigLoading(false)), []);
+  useEffect(() => {
+    void loadConfiguration().then(() => {
+      try {
+        const savedName = localStorage.getItem("velox_name"); if (savedName) setName(savedName);
+        const savedPhone = localStorage.getItem("velox_phone"); if (savedPhone) setPhone(savedPhone);
+      } catch { /* Ordering works without browser storage. */ }
+    });
+    const refresh = () => { if (document.visibilityState === "visible") void loadConfiguration(); };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [loadConfiguration]);
+
   const { loc, status: locStatus, error: locError, request: requestLocation } = useGeolocation();
-  const userPickedHub = useRef(false);
+  const [userPickedHub, setUserPickedHub] = useState(false);
 
-  // When a GPS fix arrives, sort hubs nearest-first and auto-select nearest open one
-  // (unless user manually picked a hub before).
+  useEffect(() => {
+    const changed = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      if (hubs.some(hub => hub.id === id && hub.is_active && hub.store_status !== "closed")) { setUserPickedHub(true); setHubId(id); }
+    };
+    window.addEventListener("velox-hub-changed", changed);
+    return () => window.removeEventListener("velox-hub-changed", changed);
+  }, [hubs]);
+
   const ranked = useMemo(() => rankHubsByDistance(hubs, loc), [hubs, loc]);
-  const hubsRanked = useMemo(() => ranked.map(r => r.hub), [ranked]);
-  const distOf = useCallback((h: Hub) => ranked.find(r => r.hub.id === h.id)?.dist ?? null, [ranked]);
+  const hubsRanked = useMemo(() => ranked.map(entry => entry.hub), [ranked]);
+  const distOf = useCallback((hub: Hub) => ranked.find(entry => entry.hub.id === hub.id)?.dist ?? null, [ranked]);
 
-  useEffect(() => {
-    if (!loc || userPickedHub.current || !ranked.length) return;
-    const nearest = pickNearestHub(ranked);
-    if (nearest) setHubId(nearest.id);
-  }, [loc, ranked]);
-
-  // Delivery: fill "use my location" hint with coordinates when fix arrives & address empty
-  useEffect(() => {
-    if (loc && fulfillment === "delivery" && !address.trim()) {
-      setAddress(`Near (${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}) — add hostel/block & landmark`);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loc, fulfillment]);
+  // Derive the GPS default without a second render; an explicit choice takes precedence.
+  const effectiveHubId = !userPickedHub && loc ? pickNearestHub(ranked)?.id ?? hubId : hubId;
 
   const specs = useMemo(() => files.map(f => {
     const pages = parsePageRange(f.pageRange, f.pages ?? 1);
@@ -126,44 +145,70 @@ export default function HomePage() {
     };
   }), [files]);
 
-  const bill = useMemo(() => computeBill(specs, fulfillment, applyGst, rates), [specs, fulfillment, applyGst, rates]);
+  const bill = useMemo(() => computeBill(specs, fulfillment, rates.gstPercent > 0, rates), [specs, fulfillment, rates]);
   const totals = useMemo(() => ({
     files: files.length,
     pages: specs.reduce((s, x) => s + x.billablePages * x.copies, 0),
   }), [files.length, specs]);
 
-  const missing = !files.length ? "Add a file to start"
+  const hub = hubs.find(h => h.id === effectiveHubId);
+  const missing = !configReady ? "Load current shop prices to continue"
+    : !files.length ? "Add a file to start"
+    : files.some(f => f.error) ? "Remove or replace the unreadable file"
     : files.some(f => f.rangeError) ? "Fix the highlighted page range"
     : files.some(f => f.pages === null) ? "Counting pages…"
     : name.trim().length < 2 ? "Add your name"
-    : phone.replace(/\D/g, "").length < 10 ? "Add a 10-digit phone"
-    : fulfillment === "delivery" && address.trim().length < 8 ? "Add delivery address"
+    : (!/^\d{10}$/.test(normalizePhone(phone)) || /^(\d)\1{9}$/.test(normalizePhone(phone))) ? "Add a valid 10-digit phone"
+    : !hub || !hub.is_active || hub.store_status === "closed" ? "Select an available print hub"
+    : fulfillment === "delivery" && address.trim().length < 10 ? "Add delivery address"
     : null;
   const readyToPay = !missing;
 
   async function addFiles(list: FileList | File[]) {
-    const incoming = [...list].slice(0, 20 - files.length);
+    if (addingFiles.current) { setError("Please wait for the current files to finish loading."); return; }
+    addingFiles.current = true;
+    const errors: string[] = [];
+    const incoming = [...list];
+    let totalBytes = files.reduce((sum, file) => sum + file.file.size, 0);
     const accepted: File[] = [];
-    for (const f of incoming) {
-      if (f.size > MAX_FILE_BYTES) { setError(`"${f.name}" exceeds 50MB.`); continue; }
-      const ext = f.name.split(".").pop()?.toLowerCase() ?? "";
-      if (!ACCEPTED_EXT.includes(ext) && fileKind(f.name) === "other") { setError(`"${f.name}" type not supported.`); continue; }
-      accepted.push(f);
+    for (const file of incoming) {
+      if (files.length + accepted.length >= MAX_FILES) { errors.push(`A maximum of ${MAX_FILES} files is allowed.`); break; }
+      const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+      if (!ACCEPTED_EXT.includes(ext)) { errors.push(`"${file.name}" is not supported. Export documents as PDF first.`); continue; }
+      if (!file.size) { errors.push(`"${file.name}" is empty.`); continue; }
+      if (file.size > MAX_FILE_BYTES || totalBytes + file.size > MAX_TOTAL_FILE_BYTES) {
+        errors.push(`"${file.name}" exceeds the 4 MB total upload limit. Compress it or place a separate order.`); continue;
+      }
+      totalBytes += file.size; accepted.push(file);
     }
-    if (!accepted.length) return;
-    setError(null);
-    const stamped = accepted.map(f => ({
-      key: crypto.randomUUID(), file: f, name: f.name, pages: null as number | null,
-      thumb: null as string | null, pageRange: "all", rangeError: false,
-      colorMode: "bw" as ColorMode, sides: "single" as Sides, paperType: "A4-75" as PaperType,
-      orientation: "auto" as Orientation, binding: "loose" as Binding, copies: 1,
+    setError(errors.length ? errors.join(" ") : null);
+    if (!accepted.length) { addingFiles.current = false; return; }
+    const stamped: UiFile[] = accepted.map(file => ({
+      key: crypto.randomUUID(), file, name: file.name, pages: null,
+      thumb: null, error: null, pageRange: "all", rangeError: false,
+      colorMode: "bw", sides: "single", paperType: "A4-75", orientation: "auto", binding: "loose", copies: 1,
     }));
-    setFiles(prev => [...prev, ...stamped]);
+    setFiles(previous => [...previous, ...stamped]);
     setExpanded(stamped[0].key);
-    await Promise.all(stamped.map(async s => {
-      const [pages, thumb] = await Promise.all([detectPages(s.file), fileThumbnail(s.file)]);
-      setFiles(prev => prev.map(p => p.key === s.key ? { ...p, pages, thumb } : p));
-    }));
+    try {
+      await Promise.all(stamped.map(async stampedFile => {
+        try {
+          const pages = await detectPages(stampedFile.file);
+          setFiles(previous => previous.map(file => file.key === stampedFile.key ? { ...file, pages } : file));
+          const thumb = await fileThumbnail(stampedFile.file);
+          setFiles(previous => {
+            if (!previous.some(file => file.key === stampedFile.key)) {
+              if (thumb?.startsWith("blob:")) URL.revokeObjectURL(thumb);
+              return previous;
+            }
+            return previous.map(file => file.key === stampedFile.key ? { ...file, thumb } : file);
+          });
+        } catch (cause) {
+          const message = cause instanceof Error ? cause.message : "This file could not be read.";
+          setFiles(previous => previous.map(file => file.key === stampedFile.key ? { ...file, pages: 0, error: message } : file));
+        }
+      }));
+    } finally { addingFiles.current = false; }
   }
 
   function patch(key: string, p: Partial<UiFile>) {
@@ -193,14 +238,18 @@ export default function HomePage() {
   async function loadSample() {
     if (sampleBusy) return;
     setSampleBusy(true);
-    try { await addFiles([await makeSamplePdf(14)]); } finally { setSampleBusy(false); }
+    try { await addFiles([await makeSamplePdf(14)]); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not create the sample PDF."); }
+    finally { setSampleBusy(false); }
   }
 
   async function placeOrder() {
     if (!readyToPay || placing) return;
     setPlacing(true); setError(null);
-    localStorage.setItem("velox_name", name); localStorage.setItem("velox_phone", phone);
-    if (hubId) localStorage.setItem("velox_hub", hubId);
+    try {
+      localStorage.setItem("velox_name", name); localStorage.setItem("velox_phone", normalizePhone(phone));
+      if (effectiveHubId) localStorage.setItem("velox_hub", effectiveHubId);
+    } catch { /* Preferences are optional. */ }
     try {
       const newItems = files.map((f, i) => ({
         id: crypto.randomUUID(), fileName: f.name, storagePath: null as string | null,
@@ -210,21 +259,18 @@ export default function HomePage() {
         copies: f.copies, itemTotal: itemTotal(specs[i], rates), isFilePurged: false,
       }));
       const order = await createOrder({
-        customerName: name.trim(), customerPhone: phone.trim(),
-        hubId: fulfillment === "pickup" ? hubId : null,
+        customerName: name.trim(), customerPhone: normalizePhone(phone),
+        hubId: effectiveHubId,
         fulfillmentType: fulfillment,
-        deliveryAddress: fulfillment === "delivery" ? address.trim() : null,
+        deliveryAddress: fulfillment === "delivery" ? `${address.trim()}${loc ? ` · GPS ${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}` : ""}` : null,
         items: newItems,
       }, files.map((f, i) => ({ itemId: newItems[i].id, file: f.file })));
-      localStorage.setItem("velox_last_order", order.orderNumber);
       setPayOrder(order);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not place order. Try again.");
     }
     setPlacing(false);
   }
-
-  const hub = hubs.find(h => h.id === hubId);
 
   return (
     <div className="space-y-4 min-w-0">
@@ -234,7 +280,7 @@ export default function HomePage() {
         <div className="absolute -left-8 bottom-0 size-32 rounded-full bg-emerald-400/20 blur-2xl" />
         <div className="relative">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide">
-            <Sparkles className="size-3.5" /> Instant print · ready in ~10 min
+            <Sparkles className="size-3.5" /> Print orders · pickup or delivery
           </span>
           <h1 className="font-display text-2xl sm:text-[2rem] leading-tight font-extrabold tracking-tight mt-2">
             Print in minutes,<br className="sm:hidden" /> not queues.
@@ -243,7 +289,7 @@ export default function HomePage() {
             Upload from your phone, pay via UPI, collect with a 4-digit PIN — or get it delivered nearby.
           </p>
           <div className="mt-3 flex flex-wrap gap-2 text-[11px] font-semibold">
-            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1"><Lock className="size-3" /> Auto-deleted in 15 min</span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1"><Lock className="size-3" /> Private files · deleted after handover</span>
             <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 font-mono">B&amp;W {inrShort(rates.bwSingle)}/pg</span>
             <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 font-mono">Color {inrShort(rates.colorSingle)}/pg</span>
           </div>
@@ -254,7 +300,7 @@ export default function HomePage() {
       <div
         role="button" tabIndex={0}
         onClick={() => inputRef.current?.click()}
-        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") inputRef.current?.click(); }}
+        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inputRef.current?.click(); } }}
         onDragOver={e => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={e => { e.preventDefault(); setDragOver(false); addFiles(e.dataTransfer.files); }}
@@ -266,9 +312,9 @@ export default function HomePage() {
           <UploadCloud className="size-7" />
         </div>
         <p className="mt-3 font-display font-extrabold text-lg">{dragOver ? "Drop to upload" : "Drop files here, or tap to upload"}</p>
-        <p className="text-xs text-slate-500 mt-0.5">PDF · DOCX · PNG · JPG — multi-file supported</p>
+        <p className="text-xs text-slate-500 mt-0.5">PDF · PNG · JPG — export Word documents as PDF</p>
         <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
-          <span className="size-1.5 rounded-full bg-emerald-500" /> Max 50 MB per file · up to 20 files
+          <span className="size-1.5 rounded-full bg-emerald-500" /> 4 MB total per order · up to 20 files
         </div>
         <div className="mt-3">
           <button type="button" disabled={sampleBusy}
@@ -293,7 +339,7 @@ export default function HomePage() {
             const spec = specs[i];
             const total = itemTotal(spec, rates);
             const open = expanded === f.key;
-            const pagesLabel = f.pages === null ? "Counting…" : `${f.pages} Page${f.pages > 1 ? "s" : ""}`;
+            const pagesLabel = f.error ? "Unreadable file" : f.pages === null ? "Counting…" : `${f.pages} Page${f.pages > 1 ? "s" : ""}`;
             return (
               <motion.article key={f.key} layout initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, x: 30, transition: { duration: 0.18 } }}
@@ -301,7 +347,7 @@ export default function HomePage() {
                 {/* Card header */}
                 <div className="flex items-center gap-3 p-3">
                   {f.thumb
-                    ? <img src={f.thumb} alt="" className="size-12 rounded-xl object-cover border border-slate-200 shrink-0 bg-white" />
+                    ? <Image unoptimized width={48} height={48} src={f.thumb} alt="" className="size-12 rounded-xl object-cover border border-slate-200 shrink-0 bg-white" />
                     : <span className={`grid place-items-center size-12 rounded-xl shrink-0 ${fileKind(f.name) === "pdf" ? "bg-red-50 text-red-500" : "bg-indigo-50 text-[#4F46E5]"}`}>
                         <KindIcon name={f.name} />
                       </span>}
@@ -329,6 +375,8 @@ export default function HomePage() {
                   </button>
                 </div>
 
+                {f.error && <p role="alert" className="px-3 pb-3 text-xs font-semibold text-red-700">{f.error}</p>}
+
                 {/* Always-visible quick toggles */}
                 <div className="px-3 pb-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
@@ -344,7 +392,7 @@ export default function HomePage() {
                     <Seg value={f.sides} onChange={v => patch(f.key, { sides: v })}
                       options={[
                         { v: "single" as Sides, label: "Single-Sided" },
-                        { v: "double" as Sides, label: "Double-Sided", sub: "Save 25%" },
+                        { v: "double" as Sides, label: "Double-Sided", sub: "Duplex" },
                       ]} />
                   </div>
                 </div>
@@ -387,7 +435,7 @@ export default function HomePage() {
                         <div className="grid grid-cols-2 gap-2">
                           <div className="min-w-0">
                             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Page range</p>
-                            <input value={f.pageRange} onChange={e => patch(f.key, { pageRange: e.target.value })}
+                            <input maxLength={1000} aria-label={`Pages to print from ${f.name}`} value={f.pageRange} onChange={e => patch(f.key, { pageRange: e.target.value })}
                               placeholder="All pages" inputMode="text"
                               className={`w-full rounded-xl border px-3 py-2 text-sm font-mono bg-white outline-none transition focus:ring-2 ${
                                 f.rangeError ? "border-red-400 text-red-700 focus:ring-red-100" : "border-[#E2E8F0] focus:border-indigo-400 focus:ring-indigo-100"}`} />
@@ -414,8 +462,8 @@ export default function HomePage() {
                                 className={`rounded-full px-3 py-1.5 text-[11px] font-bold border transition ${
                                   f.binding === b ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-600 border-[#E2E8F0] hover:border-slate-400"}`}>
                                 {b === "loose" ? "Loose" : b === "staple" ? "Corner Staple" : BINDING_LABELS[b]}
-                                {b === "spiral" && <span className="font-mono"> +{inrShort(rates.bindingSpiral)}</span>}
-                                {b === "soft" && <span className="font-mono"> +{inrShort(rates.bindingSoft)}</span>}
+                                {b === "spiral" && <span className="font-mono"> +{inrShort(rates.bindingSpiral)}/copy</span>}
+                                {b === "soft" && <span className="font-mono"> +{inrShort(rates.bindingSoft)}/copy</span>}
                                 {b === "lamination" && <span className="font-mono"> +{inrShort(rates.laminationPerSheet)}/pg</span>}
                               </button>
                             ))}
@@ -443,7 +491,7 @@ export default function HomePage() {
         <h2 className="font-display font-extrabold text-base">Delivery & details</h2>
         <div className="grid grid-cols-2 gap-2">
           {([
-            ["pickup", Store, "Express Pickup", "Free · 10 mins"],
+            ["pickup", Store, "Express Pickup", "Free pickup"],
             ["delivery", Bike, "Hyperlocal Delivery", `+${inrShort(rates.deliveryFee)}`],
           ] as const).map(([v, Icon, label, sub]) => (
             <button key={v} type="button" onClick={() => setFulfillment(v)}
@@ -457,7 +505,7 @@ export default function HomePage() {
 
         {/* Location row */}
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => { userPickedHub.current = false; requestLocation(); }}
+          <button type="button" onClick={() => { setUserPickedHub(false); requestLocation(); }}
             disabled={locStatus === "locating"}
             className="inline-flex items-center gap-1.5 rounded-full bg-[#4F46E5] text-white px-3 py-1.5 text-xs font-bold hover:bg-[#4338CA] disabled:opacity-60 transition">
             {locStatus === "locating" ? <Loader2 className="size-3.5 animate-spin" /> : <Crosshair className="size-3.5" />}
@@ -468,7 +516,7 @@ export default function HomePage() {
               <Navigation className="size-3" /> Located · ±{Math.round(loc.accuracy)}m
             </span>
           )}
-          {loc && !locStatus.includes("locating") && (
+          {loc && !userPickedHub && !locStatus.includes("locating") && (
             <span className="text-[11px] text-slate-400">Nearest hub auto-selected</span>
           )}
         </div>
@@ -478,15 +526,18 @@ export default function HomePage() {
           </p>
         )}
 
-        {fulfillment === "pickup" ? (
-          <div className="space-y-2">
+        <div className="space-y-2">
+          <p className="text-[11px] font-bold text-slate-500">{fulfillment === "pickup" ? "Pickup hub" : "Print hub preparing your delivery"}</p>
+          {configLoading && <p className="text-xs text-slate-500">Loading current shop availability…</p>}
+          {!configReady && !configLoading && <button type="button" onClick={() => { setConfigLoading(true); void loadConfiguration(); }} className="text-sm font-bold text-indigo-600 underline">Retry loading shops and prices</button>}
+          {configReady && !hubsRanked.length && <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">No print hubs are available yet. Please check back soon.</p>}
             {hubsRanked.map((h, idx) => {
               const d = distOf(h);
               const isNearest = d !== null && idx === 0;
               return (
               <label key={h.id} className={`flex items-center gap-3 rounded-xl border p-3 cursor-pointer transition min-w-0 ${
-                hubId === h.id ? "border-[#10B981] bg-emerald-50/60 ring-1 ring-emerald-200" : "border-[#E2E8F0] hover:border-slate-300"}`}>
-                <input type="radio" name="hub" checked={hubId === h.id} onChange={() => { userPickedHub.current = true; setHubId(h.id); }} className="accent-emerald-600 size-4 shrink-0" />
+                effectiveHubId === h.id ? "border-[#10B981] bg-emerald-50/60 ring-1 ring-emerald-200" : "border-[#E2E8F0] hover:border-slate-300"}`}>
+                <input type="radio" name="hub" disabled={!h.is_active || h.store_status === "closed"} checked={effectiveHubId === h.id} onChange={() => { setUserPickedHub(true); setHubId(h.id); }} className="accent-emerald-600 size-4 shrink-0" />
                 <MapPin className="size-4 text-slate-400 shrink-0" />
                 <span className="flex-1 min-w-0">
                   <span className="block text-sm font-bold truncate">{h.name}
@@ -501,11 +552,11 @@ export default function HomePage() {
               </label>
               );
             })}
-          </div>
-        ) : (
+        </div>
+        {fulfillment === "delivery" && (
           <div className="space-y-1.5">
-            <textarea value={address} onChange={e => setAddress(e.target.value)} rows={2}
-              placeholder="Delivery address — hostel, block, landmark…"
+            <textarea aria-label="Delivery address" value={address} onChange={e => setAddress(e.target.value)} rows={2}
+              placeholder="Delivery address — hostel, block, landmark…" maxLength={450}
               className="w-full rounded-xl border border-[#E2E8F0] px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
             {loc ? (
               <p className="text-[11px] text-slate-500 inline-flex items-center gap-1"><Navigation className="size-3 text-emerald-600" /> GPS: <span className="font-mono">{loc.lat.toFixed(5)}, {loc.lng.toFixed(5)}</span> (±{Math.round(loc.accuracy)}m) — add block/landmark above</p>
@@ -517,25 +568,19 @@ export default function HomePage() {
 
         <div className="grid grid-cols-2 gap-2">
           <div className="min-w-0">
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Your name</label>
-            <input value={name} onChange={e => setName(e.target.value)} placeholder="Aarav Sharma" autoComplete="name"
+            <label htmlFor="customer-name" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Your name</label>
+            <input id="customer-name" value={name} onChange={e => setName(e.target.value)} placeholder="Aarav Sharma" autoComplete="name" maxLength={100}
               className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
           </div>
           <div className="min-w-0">
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">WhatsApp / Phone</label>
-            <input value={phone} onChange={e => setPhone(e.target.value.replace(/[^\d+\s]/g, ""))} placeholder="98765 43210" inputMode="tel" autoComplete="tel"
+            <label htmlFor="customer-phone" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">WhatsApp / Phone</label>
+            <input id="customer-phone" value={phone} onChange={e => setPhone(e.target.value.replace(/[^\d+\s]/g, ""))} placeholder="98765 43210" inputMode="tel" autoComplete="tel" maxLength={18}
               className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
           </div>
         </div>
 
         {rates.gstPercent > 0 && (
-          <label className="flex items-center justify-between cursor-pointer text-sm">
-            <span className="inline-flex items-center gap-2 font-semibold text-slate-600">
-              <input type="checkbox" checked={applyGst} onChange={e => setApplyGst(e.target.checked)} className="accent-[#4F46E5] size-4" />
-              Add GST ({rates.gstPercent}%)
-            </span>
-            <span className="font-mono text-slate-500">{applyGst ? inr(bill.gst) : "—"}</span>
-          </label>
+          <p className="flex justify-between text-sm text-slate-600"><span>GST ({rates.gstPercent}%)</span><span className="font-mono">{inr(bill.gst)}</span></p>
         )}
       </section>
 
@@ -546,7 +591,7 @@ export default function HomePage() {
           <div className="flex justify-between"><dt>Print charges</dt><dd className="font-mono">{inr(bill.subtotal - bill.bindingTotal)}</dd></div>
           <div className="flex justify-between"><dt>Binding / finishing</dt><dd className="font-mono">{inr(bill.bindingTotal)}</dd></div>
           {fulfillment === "delivery" && <div className="flex justify-between"><dt>Delivery</dt><dd className="font-mono">{inr(bill.deliveryFee)}</dd></div>}
-          {applyGst && <div className="flex justify-between"><dt>GST</dt><dd className="font-mono">{inr(bill.gst)}</dd></div>}
+          {rates.gstPercent > 0 && <div className="flex justify-between"><dt>GST</dt><dd className="font-mono">{inr(bill.gst)}</dd></div>}
           <div className="flex justify-between border-t border-slate-100 pt-2 text-base font-extrabold text-slate-900">
             <dt>Total</dt><dd className="font-mono">{inr(bill.total)}</dd>
           </div>
@@ -563,7 +608,7 @@ export default function HomePage() {
                 {fulfillment === "pickup" && hub ? ` • ${hub.name}` : fulfillment === "delivery" ? " • Delivery" : ""}
               </p>
               <p className="text-[10px] text-slate-400 inline-flex items-center gap-1">
-                <Lock className="size-3 text-emerald-600" /> Auto-deleted 15m after pickup
+                <Lock className="size-3 text-emerald-600" /> Files deleted after handover
               </p>
             </div>
             <p className="font-mono text-xl font-extrabold shrink-0">{inr(bill.total)}</p>
@@ -571,7 +616,7 @@ export default function HomePage() {
           <button type="button" disabled={!readyToPay || placing} onClick={placeOrder}
             className="group w-full rounded-2xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold py-3.5 text-base inline-flex items-center justify-center gap-2 active:scale-[0.995] transition shadow-lg shadow-indigo-200/60 disabled:shadow-none">
             {placing ? <><Loader2 className="size-5 animate-spin" /> Placing order…</>
-              : <>{readyToPay ? `Pay ${inrShort(bill.total)} via UPI` : "Complete details"} <ArrowRight className="size-5 transition group-hover:translate-x-0.5" /></>}
+              : <>{readyToPay ? `Place order · ${inrShort(bill.total)}` : "Complete details"} <ArrowRight className="size-5 transition group-hover:translate-x-0.5" /></>}
           </button>
           {missing && files.length > 0 && <p className="text-center text-[11px] text-slate-400 mt-1">{missing}</p>}
           {!files.length && (
@@ -592,3 +637,4 @@ export default function HomePage() {
     </div>
   );
 }
+

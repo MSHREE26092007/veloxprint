@@ -1,44 +1,39 @@
 import "server-only";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
+import { getSupabaseConfig } from "./config";
+import { getPublicSupabaseConfig } from "./public-config";
 
-const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+/** Partial configuration fails closed instead of silently selecting SQLite. */
+export const isSupabaseConfigured = getSupabaseConfig().configured;
 
-/** Server (anon, RLS-bound) Supabase client — null when unconfigured. */
 export async function createServerSupabase() {
-  if (!url || !anon) return null;
+  const { url, publicKey } = getPublicSupabaseConfig();
+  if (!url || !publicKey) return null;
   const cookieStore = await cookies();
-  return createServerClient(url, anon, {
+  return createServerClient(url, publicKey, {
     cookies: {
       getAll: () => cookieStore.getAll(),
       setAll: (list) => {
         try { list.forEach(({ name, value, options }) => cookieStore.set(name, value, options)); }
-        catch { /* called from Server Component — middleware-refresh handles it */ }
+        catch { /* Server Components cannot set cookies. */ }
       },
     },
   });
 }
 
-/**
- * Service-role client for trusted server ops (webhook payment flips, file
- * purge, signed URLs for operators). Bypasses RLS — server-only, never expose.
- * Falls back to the anon client when no service key is set (dev).
- */
-export async function createServiceSupabase() {
-  const key = serviceKey ?? anon;
-  if (!url || !key) return null;
-  const cookieStore = await cookies();
-  return createServerClient(url, key, {
-    cookies: {
-      getAll: () => cookieStore.getAll(),
-      setAll: (list) => {
-        try { list.forEach(({ name, value, options }) => cookieStore.set(name, value, options)); }
-        catch {}
-      },
-    },
-  });
-}
+let service: SupabaseClient | null = null;
 
-export const isSupabaseConfigured = Boolean(url && anon);
+/** Privileged operations never inherit browser cookies or fall back to an anon key. */
+export async function createServiceSupabase(): Promise<SupabaseClient | null> {
+  if (!isSupabaseConfigured) return null;
+  const { url, publicKey, secretKey } = getSupabaseConfig();
+  if (!url || !publicKey || !secretKey) {
+    throw new Error("Supabase configuration is incomplete: set the URL, a public publishable or anon key, and a server-only secret or service role key.");
+  }
+  service ??= createClient(url, secretKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  return service;
+}

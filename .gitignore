@@ -43,3 +43,12 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+
+# Isolated browser-test data and reports
+/.e2e-data/
+/test-results/
+/playwright-report/
+
+# Supabase CLI cache
+/supabase/.temp/

@@ -1,69 +1,76 @@
 import { PDFDocument } from "pdf-lib";
-import type { PDFDocumentProxy } from "pdfjs-dist";
+import type { PDFDocumentProxy, PDFDocumentLoadingTask } from "pdfjs-dist";
 
-export const MAX_FILE_BYTES = 50 * 1024 * 1024;
-export const ACCEPTED_EXT = ["pdf", "docx", "png", "jpg", "jpeg"];
+// Keep the multipart request below the hosting platform's request limit.
+export const MAX_TOTAL_FILE_BYTES = 4 * 1024 * 1024;
+export const MAX_FILE_BYTES = MAX_TOTAL_FILE_BYTES;
+export const MAX_FILES = 20;
+export const ACCEPTED_EXT = ["pdf", "png", "jpg", "jpeg"];
 
-export function fileKind(name: string): "pdf" | "image" | "doc" | "other" {
+export function fileKind(name: string): "pdf" | "image" | "other" {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
   if (ext === "pdf") return "pdf";
-  if (["png", "jpg", "jpeg", "webp"].includes(ext)) return "image";
-  if (["doc", "docx"].includes(ext)) return "doc";
+  if (["png", "jpg", "jpeg"].includes(ext)) return "image";
   return "other";
 }
 
-/** Client-side page count for PDFs via pdf-lib (images/docx count as 1). */
+/** Fail before checkout when a document cannot be counted reliably. */
 export async function detectPages(file: File): Promise<number> {
-  if (fileKind(file.name) !== "pdf") return 1;
+  if (!file.size) throw new Error(`"${file.name}" is empty.`);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const kind = fileKind(file.name);
+  if (kind === "image") {
+    const png = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+    const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    if (!png && !jpeg) throw new Error(`"${file.name}" is not a valid PNG or JPEG image.`);
+    if (typeof createImageBitmap === "function") {
+      try { const image = await createImageBitmap(file); image.close(); }
+      catch { throw new Error(`"${file.name}" could not be read. Export a fresh PNG or JPEG.`); }
+    }
+    return 1;
+  }
+  if (kind !== "pdf") throw new Error("Upload a PDF, PNG or JPEG. Export Word documents as PDF first.");
   try {
-    const buf = await file.arrayBuffer();
-    const doc = await PDFDocument.load(buf, { ignoreEncryption: true });
-    return Math.max(1, doc.getPageCount());
+    const doc = await PDFDocument.load(bytes);
+    const pages = doc.getPageCount();
+    if (!pages || pages > 2_000) throw new Error("Unsupported page count");
+    return pages;
   } catch {
-    return 1; // unreadable/encrypted — operator confirms at desk
+    throw new Error(`"${file.name}" is damaged, password-protected, or too long. Export an unlocked PDF and try again.`);
   }
 }
 
 export function imageThumbnail(file: File): string | null {
-  if (fileKind(file.name) !== "image") return null;
-  return URL.createObjectURL(file);
+  return fileKind(file.name) === "image" ? URL.createObjectURL(file) : null;
 }
 
-/**
- * Render page 1 of a PDF as a thumbnail data-URL using pdfjs-dist.
- * Runs fully in the browser; worker is loaded from the pdfjs-dist bundle
- * via a blob-free `?url` import so Turbopack/webpack handle it. Returns null
- * for non-PDFs or on any render failure (caller falls back to an icon tile).
- */
+/** Render page one with the worker copied from the installed pdfjs package. */
 export async function pdfThumbnail(file: File, width = 240): Promise<string | null> {
   if (fileKind(file.name) !== "pdf") return null;
+  let pdf: PDFDocumentProxy | undefined;
+  let task: PDFDocumentLoadingTask | undefined;
   try {
     const pdfjs = await import("pdfjs-dist");
-    const { GlobalWorkerOptions } = pdfjs;
-    // Worker is copied to /public by the `postinstall` script (see package.json).
-    if (!GlobalWorkerOptions.workerSrc) GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+    if (!pdfjs.GlobalWorkerOptions.workerSrc) pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
     const data = new Uint8Array(await file.arrayBuffer());
-    const pdf: PDFDocumentProxy = await pdfjs.getDocument({ data }).promise;
+    task = pdfjs.getDocument({ data });
+    pdf = await task.promise;
     const page = await pdf.getPage(1);
     const viewport = page.getViewport({ scale: 1 });
-    const scale = width / viewport.width;
-    const scaled = page.getViewport({ scale });
+    const scaled = page.getViewport({ scale: width / viewport.width });
     const canvas = document.createElement("canvas");
-    canvas.width = Math.ceil(scaled.width);
-    canvas.height = Math.ceil(scaled.height);
+    canvas.width = Math.ceil(scaled.width); canvas.height = Math.ceil(scaled.height);
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) return null;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvasContext: ctx, viewport: scaled, canvas }).promise;
-    await pdf.cleanup();
     return canvas.toDataURL("image/jpeg", 0.72);
   } catch {
-    return null;
+    return null; // A missing preview never changes the validated page count.
+  } finally {
+    if (task) await task.destroy();
   }
 }
-
-/** Convenience: best available thumbnail for any file (image URL or PDF render). */
 export async function fileThumbnail(file: File): Promise<string | null> {
   return imageThumbnail(file) ?? (await pdfThumbnail(file));
 }

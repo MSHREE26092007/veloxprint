@@ -1,35 +1,22 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getOrderDb, purgeOrderDb, setOrderStatusDb, otpVerifiedDb } from "@/lib/server/repository";
-import { isOperatorAuthorized, isProductionMode } from "@/lib/server/guard";
+import { NextRequest } from "next/server";
+import { getOrderDb, purgeOrderDb } from "@/lib/server/repository";
+import { isOperatorAuthorized } from "@/lib/server/guard";
+import { apiError, json, presentOrder, readJson } from "@/lib/server/http";
 
-/**
- * POST /api/orders/purge  { orderId | orderNumber }
- * Handover: marks collected + permanently deletes files from Storage.
- * The same runs automatically 15 min after collection (pg_cron →
- * purge_expired_order_files(), and lazily on admin queue reads).
- * Operator-only in production. In production the handover must go through
- * /api/orders/verify-handover (customer OTP) first — this route refuses
- * unverified purges so files can't be collected without the customer's code.
- */
+/** Retry deletion of collected orders, including legacy orders; never performs handover. */
 export async function POST(req: NextRequest) {
-  if (!isOperatorAuthorized(req))
-    return NextResponse.json({ error: "Operator authorization required (x-velox-admin header)." }, { status: 401 });
-  const body = await req.json().catch(() => null);
-  const key = body?.orderId ?? body?.orderNumber;
-  if (!key) return NextResponse.json({ error: "orderId required" }, { status: 400 });
-
-  const order = await getOrderDb(String(key));
-  if (!order) return NextResponse.json({ error: "Order not found" }, { status: 404 });
-
-  if (isProductionMode() && !(await otpVerifiedDb(order.id))) {
-    return NextResponse.json(
-      { error: "Hand over with the customer's code first: POST /api/orders/verify-handover { orderId, code }." },
-      { status: 403 },
-    );
-  }
-
-  await setOrderStatusDb(order.id, "collected");
-  await purgeOrderDb(order.id);
-  const updated = await getOrderDb(order.id);
-  return NextResponse.json({ ok: true, order: updated }, { headers: { "Cache-Control": "no-store" } });
+  try {
+    if (!isOperatorAuthorized(req)) return json({ error: "Unlock the shop terminal first." }, 401);
+    const body = await readJson(req);
+    const key = body.orderId ?? body.orderNumber;
+    if (typeof key !== "string") return json({ error: "orderId is required." }, 400);
+    const order = await getOrderDb(key);
+    if (!order) return json({ error: "Order not found." }, 404);
+    if (order.orderStatus !== "collected")
+      return json({ error: "Complete handover with the customer's PIN before deleting documents." }, 409);
+    await purgeOrderDb(order.id);
+    const updated = await getOrderDb(order.id);
+    return json({ ok: true, order: updated ? presentOrder(updated, true) : null });
+  } catch (error) { return apiError(error); }
 }
+

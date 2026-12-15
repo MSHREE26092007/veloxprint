@@ -4,7 +4,6 @@ import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { ChevronDown, HelpCircle, MessageCircle, Lock, Truck, IndianRupee } from "lucide-react";
 import { shopWhatsappUrl } from "@/lib/customer";
-import { DEFAULT_RATES, inr } from "@/lib/pricing";
 
 const FAQS = [
   {
@@ -13,31 +12,32 @@ const FAQS = [
   },
   {
     q: "Which files can I upload?",
-    a: "PDF, DOCX, PNG and JPG, up to 50 MB each (20 files per order). Page counts are detected automatically for PDFs and images.",
+    a: "PDF, PNG and JPG, up to 4 MB combined per order and 20 files. Export Word documents as PDF first. Password-protected or unreadable files must be exported again before uploading.",
   },
   {
     q: "How do I pay?",
-    a: "UPI — scan the QR or tap “Open UPI app” at checkout. The shop counter also accepts cash confirmation for pickup orders.",
+    a: "Open Payment options on your order pass. Online payment is available when the shop has enabled it. You can also arrange payment at the counter; staff confirm the amount they receive before printing starts.",
   },
   {
     q: "Do my files stay private?",
-    a: "Yes. Files are stored encrypted in a private bucket and permanently deleted the moment your order is collected — and automatically 15 minutes after. Nothing is kept.",
+    a: "Only authorized shop staff can open uploaded files. Files are deleted after handover; your pass shows whether cleanup is complete. Order details are retained for your receipt and shop records.",
   },
   {
     q: "I lost my pickup PIN / closed the app. What now?",
-    a: "Open Track my order: search by your phone number or order number (VP-####) to get your pass back on any device.",
+    a: "Open Track my order for passes saved on this device. On another device, use your order number, phone number and four-digit PIN. If you lost the PIN, contact your print hub with your order number and payment receipt.",
   },
   {
     q: "Can I get delivery instead of pickup?",
-    a: `Hyperlocal delivery is available for a flat ${inr(DEFAULT_RATES.deliveryFee)} fee. Add your hostel/block and a landmark at checkout — the rider brings it to you.`,
+    a: "Choose Delivery and a print hub at checkout. The current delivery fee appears in your bill. Add a complete address and landmark, and contact the hub to confirm your address is within their delivery area.",
   },
   {
     q: "I made a mistake in my order. Can I fix it?",
-    a: "If it hasn't started printing yet, message us on WhatsApp with your order number and we'll adjust it. Once printing starts, paper is already cut — so double-check your page range and copies before paying.",
+    a: "Review your page range, copies, paper and finishing before placing the order. If you spot a mistake afterwards, contact the print hub with your order number immediately so staff can help before printing starts.",
   },
 ];
 
 export default function HelpPage() {
+  const shopLink = shopWhatsappUrl("Hi VeloxPrint, I have a question.");
   const [open, setOpen] = useState<number | null>(0);
 
   return (
@@ -46,14 +46,14 @@ export default function HelpPage() {
         <h1 className="font-display text-2xl font-extrabold tracking-tight inline-flex items-center gap-2">
           <HelpCircle className="size-6 text-[#4F46E5]" /> Help &amp; FAQ
         </h1>
-        <p className="text-sm text-slate-500 mt-1">Quick answers. Still stuck? WhatsApp us below.</p>
+        <p className="text-sm text-slate-500 mt-1">Quick answers about ordering, payment and collection.</p>
       </header>
 
       <div className="grid grid-cols-3 gap-2">
         {[
-          { icon: Lock, label: "Auto-deleted in 15 min" },
+          { icon: Lock, label: "Private document storage" },
           { icon: Truck, label: "Pickup or delivery" },
-          { icon: IndianRupee, label: "Pay via UPI" },
+          { icon: IndianRupee, label: "Online or counter payment" },
         ].map(({ icon: Icon, label }) => (
           <div key={label} className="rounded-2xl bg-white border border-[#E2E8F0] p-3 text-center">
             <Icon className="size-5 mx-auto text-[#4F46E5]" />
@@ -86,12 +86,13 @@ export default function HelpPage() {
 
       <div className="rounded-2xl bg-gradient-to-br from-[#4F46E5] to-violet-700 text-white p-5 text-center">
         <p className="font-display font-extrabold">Talk to a human</p>
-        <p className="text-xs text-indigo-100 mt-1">Fastest answers on WhatsApp — usually within minutes during shop hours.</p>
-        <a href={shopWhatsappUrl("Hi VeloxPrint, I have a question.")} target="_blank" rel="noreferrer"
+        <p className="text-xs text-indigo-100 mt-1">{shopLink ? "Contact the shop on WhatsApp during opening hours." : "Visit your chosen print hub with your order number for help."}</p>
+        {shopLink && <a href={shopLink} target="_blank" rel="noreferrer"
           className="mt-3 inline-flex items-center gap-2 rounded-2xl bg-white text-[#4F46E5] px-4 py-2.5 text-sm font-bold">
           <MessageCircle className="size-4" /> Chat on WhatsApp
-        </a>
+        </a>}
       </div>
     </div>
   );
 }
+

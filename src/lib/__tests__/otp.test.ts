@@ -37,6 +37,17 @@ describe("judgeOtp", () => {
     if (!notReady.ok) expect(notReady.reason).toBe("not_ready");
   });
 
+  it("reports the remaining budget without consuming attempts for unpaid or unready orders", () => {
+    for (const attempts of [0, 1, OTP_MAX_ATTEMPTS]) {
+      expect(judgeOtp({ ...base, attempts, paymentStatus: "pending" })).toMatchObject({
+        ok: false, reason: "unpaid", attemptsLeft: OTP_MAX_ATTEMPTS - attempts,
+      });
+      expect(judgeOtp({ ...base, attempts, orderStatus: "printing" })).toMatchObject({
+        ok: false, reason: "not_ready", attemptsLeft: OTP_MAX_ATTEMPTS - attempts,
+      });
+    }
+  });
+
   it("reports collected orders as done", () => {
     const v = judgeOtp({ ...base, orderStatus: "collected" });
     if (!v.ok) expect(v.reason).toBe("already_collected");
@@ -48,3 +59,4 @@ describe("judgeOtp", () => {
     expect(t).toBeLessThanOrEqual(OTP_LOCK_MINUTES * 60_000);
   });
 });
+

@@ -80,11 +80,12 @@ describe("pickNearestHub", () => {
     expect(pickNearestHub(rankHubsByDistance(nearestIsBusy, me))?.id).toBe("open-far");
   });
 
-  it("still returns a hub when nothing is open or located", () => {
+  it("never selects a closed hub", () => {
     const allClosed: H[] = [
       { id: "closed-near", name: "Closed", store_status: "closed", latitude: 28.6316, longitude: 77.2171 },
     ];
-    expect(pickNearestHub(rankHubsByDistance(allClosed, me))?.id).toBe("closed-near");
-    expect(pickNearestHub(rankHubsByDistance(allClosed, null))?.id).toBe("closed-near");
+    expect(pickNearestHub(rankHubsByDistance(allClosed, me))).toBeNull();
+    expect(pickNearestHub(rankHubsByDistance(allClosed, null))).toBeNull();
   });
 });
+
