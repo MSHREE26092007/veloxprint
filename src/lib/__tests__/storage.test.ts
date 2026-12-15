@@ -23,7 +23,9 @@ const input = (): CreateInput => {
 beforeAll(async () => {
   vi.stubEnv("VELOX_DATA_DIR", directory);
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
+  vi.stubEnv("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "");
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "");
+  vi.stubEnv("SUPABASE_SECRET_KEY", "");
   vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "");
   vi.stubEnv("VERCEL", "");
   repo = await import("@/lib/server/repository");

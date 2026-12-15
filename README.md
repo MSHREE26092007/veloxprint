@@ -117,8 +117,11 @@ For a **new database**, run all migrations in filename order using Supabase SQL 
 1. supabase/migrations/001_schema.sql
 2. supabase/migrations/20261215034643_secure_orders_and_payments.sql
 3. supabase/migrations/20261215042628_fair_document_cleanup_retries.sql
+4. supabase/migrations/20261215051926_pin_updated_at_search_path.sql
 
 For an **existing VeloxPrint database**, run only migrations not already applied. The security migration preserves existing orders and documents, adds private-order access and atomic mutation functions, and removes policies that incorrectly treated every authenticated Supabase user as staff. The cleanup migration adds a retry timestamp and advances the schema version to 3 so repeatedly failing orders cannot monopolize the cleanup batch.
+
+The final migration fixes the timestamp trigger's search path without changing schema version 3. Before exposing a new production database, deactivate the three seeded sample shops and set their status to closed. Create an actual shop and confirm its prices before enabling customer orders.
 
 The print-documents bucket is created by the first migration and must remain private. Privileged database operations use a server-only service-role client. Browser clients have no direct read access to orders, items, payment events or request-limit records. The new cleanup flow does not require enabling pg_cron; it uses the authenticated HTTP job described below.
 
@@ -131,8 +134,8 @@ Copy the variable names from .env.example into the hosting dashboard:
 | Variable | Needed for |
 | --- | --- |
 | NEXT_PUBLIC_SUPABASE_URL | Supabase project URL |
-| NEXT_PUBLIC_SUPABASE_ANON_KEY | Project's public client key |
-| SUPABASE_SERVICE_ROLE_KEY | Server-only database and Storage operations |
+| NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY | Project's public client key; NEXT_PUBLIC_SUPABASE_ANON_KEY is also supported |
+| SUPABASE_SECRET_KEY | Server-only database and Storage operations; SUPABASE_SERVICE_ROLE_KEY is also supported |
 | ADMIN_SECRET | Random operator key, minimum 32 characters |
 | CRON_SECRET | Random cleanup key, minimum 32 characters |
 | PAYMENTS_PROVIDER | manual or razorpay |
@@ -143,7 +146,9 @@ Copy the variable names from .env.example into the hosting dashboard:
 | NEXT_PUBLIC_SHOP_WHATSAPP | Optional real customer-support number |
 | NEXT_PUBLIC_INSTAGRAM_HANDLE or NEXT_PUBLIC_INSTAGRAM_URL | Optional shop profile link |
 
-Never put the service role or payment secrets in NEXT_PUBLIC_ variables, Git, screenshots or frontend code.
+The native Vercel Supabase integration supplies the URL, publishable key and server secret automatically when you connect the database to this Vercel project. Use credentials from the same Supabase project. A nonblank publishable or secret key takes priority over its legacy anon or service-role alternative; whitespace-only values are ignored. Set these variables before building, and redeploy after changing them because Next.js embeds public variables at build time.
+
+Never put the Supabase secret key, service role key or payment secrets in NEXT_PUBLIC_ variables, Git, screenshots or frontend code.
 
 Partial Supabase configuration fails closed. The app refuses to use SQLite on Vercel, where local files cannot provide persistent multi-instance storage.
 

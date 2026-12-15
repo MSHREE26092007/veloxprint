@@ -2,12 +2,13 @@ import "server-only";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { NextResponse } from "next/server";
+import { getSupabaseConfig } from "@/lib/supabase/config";
 import { consumeRateLimitDb, getOrderAccessHashDb } from "./repository";
 
 type RequestHeaders = { headers: { get(name: string): string | null } };
 
 export function isProductionMode(): boolean {
-  return process.env.NODE_ENV === "production" || !!process.env.VERCEL || !!process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  return process.env.NODE_ENV === "production" || !!process.env.VERCEL || getSupabaseConfig().configured;
 }
 
 export function adminSecret(): string | null {
@@ -75,12 +76,14 @@ export async function enforceRateLimit(req: RequestHeaders, bucket: string, opti
 
 export function productionMisconfig(): string[] {
   const problems: string[] = [];
+  const supabase = getSupabaseConfig();
   if (!adminSecret()) problems.push("Set ADMIN_SECRET to a unique random value of at least 32 characters.");
   if (isProductionMode() && process.env.VERCEL !== "1" && process.env.TRUST_PROXY_HEADERS !== "true")
     problems.push("Configure a reverse proxy that replaces client-IP headers and set TRUST_PROXY_HEADERS=true. Until then, request limits share one conservative bucket.");
-  if (process.env.NEXT_PUBLIC_SUPABASE_URL?.trim()) {
-    if (!process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim()) problems.push("Set NEXT_PUBLIC_SUPABASE_ANON_KEY.");
-    if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) problems.push("Set the server-only SUPABASE_SERVICE_ROLE_KEY.");
+  if (supabase.configured) {
+    if (!supabase.url) problems.push("Set NEXT_PUBLIC_SUPABASE_URL.");
+    if (!supabase.publicKey) problems.push("Set NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY (or NEXT_PUBLIC_SUPABASE_ANON_KEY).");
+    if (!supabase.secretKey) problems.push("Set the server-only SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY).");
     if (!process.env.CRON_SECRET?.trim() || process.env.CRON_SECRET.trim().length < 32)
       problems.push("Set CRON_SECRET (at least 32 characters) and schedule /api/cron/purge.");
   } else if (process.env.VERCEL) {
@@ -88,7 +91,7 @@ export function productionMisconfig(): string[] {
   } else if (isProductionMode() && !process.env.VELOX_DATA_DIR) {
     problems.push("Set VELOX_DATA_DIR to a persistent directory for a self-hosted production server.");
   }
-  if (isProductionMode() && !process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() && process.env.VELOX_DATA_DIR && (!process.env.CRON_SECRET?.trim() || process.env.CRON_SECRET.trim().length < 32))
+  if (isProductionMode() && !supabase.configured && process.env.VELOX_DATA_DIR && (!process.env.CRON_SECRET?.trim() || process.env.CRON_SECRET.trim().length < 32))
     problems.push("Set CRON_SECRET and schedule /api/cron/purge to retry file deletion on your self-hosted server.");
   return problems;
 }

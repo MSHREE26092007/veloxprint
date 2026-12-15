@@ -1,13 +1,14 @@
 "use client";
 import { createBrowserClient } from "@supabase/ssr";
+import { getPublicSupabaseConfig } from "./public-config";
 
-const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+const { url, publicKey } = getPublicSupabaseConfig();
 
 /** Browser Supabase client (null in local-fallback mode). */
 export function createClient() {
-  if (!url || !anon) return null;
-  return createBrowserClient(url, anon);
+  if (!url || !publicKey) return null;
+  return createBrowserClient(url, publicKey);
 }
 
-export const isSupabaseConfigured = Boolean(url && anon);
+export const isSupabaseConfigured = Boolean(url && publicKey);
+
