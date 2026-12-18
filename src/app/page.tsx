@@ -16,7 +16,10 @@ import {
   type Binding, type ColorMode, type Orientation, type PaperType, type Rates, type Sides,
 } from "@/lib/pricing";
 import { ACCEPTED_EXT, MAX_FILE_BYTES, MAX_TOTAL_FILE_BYTES, MAX_FILES, detectPages, fileKind, fileThumbnail } from "@/lib/pdfParser";
-import { fetchHubs, fetchRates, createOrder, type Hub } from "@/lib/api";
+import { ApiError, fetchRates, createOrder, type Hub } from "@/lib/api";
+import { refreshHubs, selectHub, useStorefront } from "@/lib/storefront";
+import { AvailabilityNotice } from "@/components/AvailabilityNotice";
+import { OrderReview, type ReviewedOrder } from "@/components/OrderReview";
 import { normalizePhone } from "@/lib/customer";
 import { makeSamplePdf } from "@/lib/samplePdf";
 import { UpiPaymentModal } from "@/components/UpiPaymentModal";
@@ -71,12 +74,16 @@ function KindIcon({ name }: { name: string }) {
 export default function HomePage() {
   const router = useRouter();
   const [rates, setRates] = useState<Rates>(DEFAULT_RATES);
-  const [hubs, setHubs] = useState<Hub[]>([]);
+  const { hubs, preferred, status: shopStatus } = useStorefront();
+  const [review, setReview] = useState<ReviewedOrder | null>(null);
+  const [uncertain, setUncertain] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [files, setFiles] = useState<UiFile[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [fulfillment, setFulfillment] = useState<"pickup" | "delivery">("pickup");
   const [hubId, setHubId] = useState<string>("");
+  const [shareLocation, setShareLocation] = useState(false);
   const [address, setAddress] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -94,23 +101,25 @@ export default function HomePage() {
     fileState.current.forEach(file => { if (file.thumb?.startsWith("blob:")) URL.revokeObjectURL(file.thumb); });
   }, []);
 
-  const loadConfiguration = useCallback(() => Promise.all([fetchRates(), fetchHubs()]).then(([currentRates, currentHubs]) => {
-      setRates(currentRates); setHubs(currentHubs);
-      let saved: string | null = null;
-      try { saved = localStorage.getItem("velox_hub"); } catch { /* Optional preference. */ }
-      setHubId(current => currentHubs.find(h => h.id === current && h.is_active && h.store_status !== "closed")?.id
-        ?? currentHubs.find(h => h.id === saved && h.is_active && h.store_status !== "closed")?.id
-        ?? currentHubs.find(h => h.is_active && h.store_status !== "closed")?.id ?? "");
+  const rateRequest = useRef(0);
+  const loadConfiguration = useCallback(() => {
+    const request = ++rateRequest.current;
+    return fetchRates().then(currentRates => {
+      if (request !== rateRequest.current) return;
+      setRates(currentRates);
       setConfigReady(true);
-    }).catch(cause => {
-      setConfigReady(false);
-      setError(cause instanceof Error ? cause.message : "Could not load current prices and shops. Please retry.");
-    }).finally(() => setConfigLoading(false)), []);
+    }).catch(() => {
+      if (request === rateRequest.current) setConfigReady(false);
+    }).finally(() => {
+      if (request === rateRequest.current) setConfigLoading(false);
+    });
+  }, []);
+  const retryConfiguration = () => Promise.all([refreshHubs(), loadConfiguration()]);
   useEffect(() => {
     void loadConfiguration().then(() => {
       try {
-        const savedName = localStorage.getItem("velox_name"); if (savedName) setName(savedName);
-        const savedPhone = localStorage.getItem("velox_phone"); if (savedPhone) setPhone(savedPhone);
+        const savedName = localStorage.getItem("velox_name"); if (savedName) setName(value => value || savedName);
+        const savedPhone = localStorage.getItem("velox_phone"); if (savedPhone) setPhone(value => value || savedPhone);
       } catch { /* Ordering works without browser storage. */ }
     });
     const refresh = () => { if (document.visibilityState === "visible") void loadConfiguration(); };
@@ -135,7 +144,11 @@ export default function HomePage() {
   const distOf = useCallback((hub: Hub) => ranked.find(entry => entry.hub.id === hub.id)?.dist ?? null, [ranked]);
 
   // Derive the GPS default without a second render; an explicit choice takes precedence.
-  const effectiveHubId = !userPickedHub && loc ? pickNearestHub(ranked)?.id ?? hubId : hubId;
+  const effectiveHubId = userPickedHub ? hubId : (loc && pickNearestHub(ranked)?.id) || preferred?.id || "";
+
+  useEffect(() => {
+    if (!userPickedHub && loc && effectiveHubId && effectiveHubId !== preferred?.id) selectHub(effectiveHubId, false);
+  }, [userPickedHub, loc, effectiveHubId, preferred?.id]);
 
   const specs = useMemo(() => files.map(f => {
     const pages = parsePageRange(f.pageRange, f.pages ?? 1);
@@ -153,16 +166,16 @@ export default function HomePage() {
 
   const hub = hubs.find(h => h.id === effectiveHubId);
   const missing = !configReady ? "Load current shop prices to continue"
+    : !hub || !hub.is_active || hub.store_status === "closed" ? "Select an available print hub"
     : !files.length ? "Add a file to start"
     : files.some(f => f.error) ? "Remove or replace the unreadable file"
     : files.some(f => f.rangeError) ? "Fix the highlighted page range"
     : files.some(f => f.pages === null) ? "Counting pages…"
     : name.trim().length < 2 ? "Add your name"
     : (!/^\d{10}$/.test(normalizePhone(phone)) || /^(\d)\1{9}$/.test(normalizePhone(phone))) ? "Add a valid 10-digit phone"
-    : !hub || !hub.is_active || hub.store_status === "closed" ? "Select an available print hub"
-    : fulfillment === "delivery" && address.trim().length < 10 ? "Add delivery address"
+    : fulfillment === "delivery" && address.trim().replace(/\s+/g, " ").length < 10 ? "Add delivery address"
     : null;
-  const readyToPay = !missing;
+  const readyToReview = !missing;
 
   async function addFiles(list: FileList | File[]) {
     if (addingFiles.current) { setError("Please wait for the current files to finish loading."); return; }
@@ -243,34 +256,66 @@ export default function HomePage() {
     finally { setSampleBusy(false); }
   }
 
-  async function placeOrder() {
-    if (!readyToPay || placing) return;
-    setPlacing(true); setError(null);
-    try {
-      localStorage.setItem("velox_name", name); localStorage.setItem("velox_phone", normalizePhone(phone));
-      if (effectiveHubId) localStorage.setItem("velox_hub", effectiveHubId);
-    } catch { /* Preferences are optional. */ }
-    try {
-      const newItems = files.map((f, i) => ({
-        id: crypto.randomUUID(), fileName: f.name, storagePath: null as string | null,
-        detectedPages: f.pages ?? 1, pageRange: f.pageRange,
-        billablePages: specs[i].billablePages, colorMode: f.colorMode, sides: f.sides,
-        paperType: f.paperType, orientation: f.orientation, binding: f.binding,
-        copies: f.copies, itemTotal: itemTotal(specs[i], rates), isFilePurged: false,
-      }));
-      const order = await createOrder({
-        customerName: name.trim(), customerPhone: normalizePhone(phone),
-        hubId: effectiveHubId,
-        fulfillmentType: fulfillment,
-        deliveryAddress: fulfillment === "delivery" ? `${address.trim()}${loc ? ` · GPS ${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}` : ""}` : null,
-        items: newItems,
-      }, files.map((f, i) => ({ itemId: newItems[i].id, file: f.file })));
-      setPayOrder(order);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not place order. Try again.");
-    }
-    setPlacing(false);
+  function reviewOrder() {
+    if (!readyToReview || !hub || placing) return;
+    setError(null);
+    setCheckoutError(null);
+    const items = files.map((f, i) => ({
+      id: crypto.randomUUID(), fileName: f.name, storagePath: null,
+      detectedPages: f.pages ?? 1, pageRange: f.pageRange,
+      billablePages: specs[i].billablePages, colorMode: f.colorMode, sides: f.sides,
+      paperType: f.paperType, orientation: f.orientation, binding: f.binding,
+      copies: f.copies, itemTotal: itemTotal(specs[i], rates), isFilePurged: false,
+    }));
+    setReview({
+      hub, bill, uploads: files.map((f, i) => ({ itemId: items[i].id, file: f.file })),
+      payload: {
+        retryKey: Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join(""),
+        customerName: name.trim(), customerPhone: normalizePhone(phone), hubId: hub.id,
+        fulfillmentType: fulfillment, expectedTotalPaise: Math.round(bill.total * 100),
+        deliveryAddress: fulfillment === "delivery" ? `${address.trim().replace(/\s+/g, " ")}${loc && shareLocation ? ` · GPS ${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}` : ""}` : null,
+        items,
+      },
+    });
   }
+
+  const changed = !readyToReview || !review || !hub || review.hub.id !== hub.id || review.hub.address !== hub.address
+    || review.hub.name !== hub.name || review.bill.total !== bill.total;
+
+  async function placeOrder() {
+    if (!review || (changed && !uncertain) || placing) return;
+    setPlacing(true);
+    try {
+      const order = await createOrder(review.payload, review.uploads);
+      try {
+        localStorage.setItem("velox_name", review.payload.customerName);
+        localStorage.setItem("velox_phone", review.payload.customerPhone);
+        localStorage.setItem("velox_hub", review.hub.id);
+      } catch { /* Preferences are optional. */ }
+      setCheckoutError(null);
+      setPayOrder(order);
+      setReview(null);
+      setUncertain(false);
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status >= 500 || e.status === 429) {
+        setUncertain(true);
+        setCheckoutError(e instanceof ApiError && e.status === 429
+          ? e.message : "We couldn’t confirm the order. Retry this same checkout to avoid a duplicate. If you leave, check with the shop before ordering again.");
+        return;
+      }
+      setUncertain(false);
+      setReview(null);
+      setCheckoutError(e.message);
+      if (e.status === 409) await retryConfiguration();
+    } finally {
+      setPlacing(false);
+    }
+  }
+
+  if (!payOrder && !placing && !uncertain && (!configReady || !preferred)) return (
+    <AvailabilityNotice loading={configLoading || shopStatus === "loading"} failed={!configReady || shopStatus === "error"}
+      retry={retryConfiguration} hasDraft={files.length > 0} />
+  );
 
   return (
     <div className="space-y-4 min-w-0">
@@ -286,7 +331,7 @@ export default function HomePage() {
             Print in minutes,<br className="sm:hidden" /> not queues.
           </h1>
           <p className="mt-1.5 text-sm text-indigo-100 max-w-md">
-            Upload from your phone, pay via UPI, collect with a 4-digit PIN — or get it delivered nearby.
+            Choose your print settings and shop. Collect with a 4-digit PIN or get your order delivered nearby.
           </p>
           <div className="mt-3 flex flex-wrap gap-2 text-[11px] font-semibold">
             <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1"><Lock className="size-3" /> Private files · deleted after handover</span>
@@ -300,7 +345,7 @@ export default function HomePage() {
       <div
         role="button" tabIndex={0}
         onClick={() => inputRef.current?.click()}
-        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inputRef.current?.click(); } }}
+        onKeyDown={e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); inputRef.current?.click(); } }}
         onDragOver={e => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={e => { e.preventDefault(); setDragOver(false); addFiles(e.dataTransfer.files); }}
@@ -528,16 +573,13 @@ export default function HomePage() {
 
         <div className="space-y-2">
           <p className="text-[11px] font-bold text-slate-500">{fulfillment === "pickup" ? "Pickup hub" : "Print hub preparing your delivery"}</p>
-          {configLoading && <p className="text-xs text-slate-500">Loading current shop availability…</p>}
-          {!configReady && !configLoading && <button type="button" onClick={() => { setConfigLoading(true); void loadConfiguration(); }} className="text-sm font-bold text-indigo-600 underline">Retry loading shops and prices</button>}
-          {configReady && !hubsRanked.length && <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">No print hubs are available yet. Please check back soon.</p>}
             {hubsRanked.map((h, idx) => {
               const d = distOf(h);
               const isNearest = d !== null && idx === 0;
               return (
               <label key={h.id} className={`flex items-center gap-3 rounded-xl border p-3 cursor-pointer transition min-w-0 ${
                 effectiveHubId === h.id ? "border-[#10B981] bg-emerald-50/60 ring-1 ring-emerald-200" : "border-[#E2E8F0] hover:border-slate-300"}`}>
-                <input type="radio" name="hub" disabled={!h.is_active || h.store_status === "closed"} checked={effectiveHubId === h.id} onChange={() => { setUserPickedHub(true); setHubId(h.id); }} className="accent-emerald-600 size-4 shrink-0" />
+                <input type="radio" name="hub" disabled={!h.is_active || h.store_status === "closed"} checked={effectiveHubId === h.id} onChange={() => selectHub(h.id)} className="accent-emerald-600 size-4 shrink-0" />
                 <MapPin className="size-4 text-slate-400 shrink-0" />
                 <span className="flex-1 min-w-0">
                   <span className="block text-sm font-bold truncate">{h.name}
@@ -559,9 +601,12 @@ export default function HomePage() {
               placeholder="Delivery address — hostel, block, landmark…" maxLength={450}
               className="w-full rounded-xl border border-[#E2E8F0] px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
             {loc ? (
-              <p className="text-[11px] text-slate-500 inline-flex items-center gap-1"><Navigation className="size-3 text-emerald-600" /> GPS: <span className="font-mono">{loc.lat.toFixed(5)}, {loc.lng.toFixed(5)}</span> (±{Math.round(loc.accuracy)}m) — add block/landmark above</p>
+              <label className="inline-flex items-start gap-2 text-xs text-slate-600">
+                <input type="checkbox" checked={shareLocation} onChange={event => setShareLocation(event.target.checked)} className="mt-0.5 accent-indigo-600" />
+                Include GPS coordinates with delivery ({loc.lat.toFixed(5)}, {loc.lng.toFixed(5)} · ±{Math.round(loc.accuracy)}m)
+              </label>
             ) : (
-              <p className="text-[11px] text-slate-400">Tap “Use my location” above to attach your GPS spot, then add block/landmark.</p>
+              <p className="text-[11px] text-slate-400">Include a block or landmark. Use your location above to optionally share coordinates.</p>
             )}
           </div>
         )}
@@ -584,8 +629,8 @@ export default function HomePage() {
         )}
       </section>
 
-      {/* Bill summary (desktop) */}
-      <section className="hidden sm:block rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4">
+      {/* Itemized bill */}
+      <section className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4">
         <h2 className="font-display font-extrabold text-base mb-2">Bill summary</h2>
         <dl className="text-sm space-y-1.5 text-slate-600">
           <div className="flex justify-between"><dt>Print charges</dt><dd className="font-mono">{inr(bill.subtotal - bill.bindingTotal)}</dd></div>
@@ -613,10 +658,11 @@ export default function HomePage() {
             </div>
             <p className="font-mono text-xl font-extrabold shrink-0">{inr(bill.total)}</p>
           </div>
-          <button type="button" disabled={!readyToPay || placing} onClick={placeOrder}
+          {checkoutError && !review && <p role="alert" className="mb-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">{checkoutError}</p>}
+          <button type="button" disabled={!readyToReview || placing} onClick={reviewOrder}
             className="group w-full rounded-2xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold py-3.5 text-base inline-flex items-center justify-center gap-2 active:scale-[0.995] transition shadow-lg shadow-indigo-200/60 disabled:shadow-none">
             {placing ? <><Loader2 className="size-5 animate-spin" /> Placing order…</>
-              : <>{readyToPay ? `Place order · ${inrShort(bill.total)}` : "Complete details"} <ArrowRight className="size-5 transition group-hover:translate-x-0.5" /></>}
+              : <>{readyToReview ? `Review order · ${inrShort(bill.total)}` : "Complete details"} <ArrowRight className="size-5 transition group-hover:translate-x-0.5" /></>}
           </button>
           {missing && files.length > 0 && <p className="text-center text-[11px] text-slate-400 mt-1">{missing}</p>}
           {!files.length && (
@@ -627,6 +673,8 @@ export default function HomePage() {
         </div>
       </div>
 
+      {review && <OrderReview review={review} changed={changed} busy={placing} retryMessage={uncertain ? checkoutError : null}
+        onEdit={() => { setReview(null); setUncertain(false); }} onPlace={placeOrder} />}
       <AnimatePresence>
         {payOrder && (
           <UpiPaymentModal order={payOrder}

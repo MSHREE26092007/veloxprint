@@ -2,7 +2,9 @@ import type { NextConfig } from "next";
 import { createAdminRedirects } from "./src/lib/admin-routing";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  ...(process.env.CODEX_PREVIEW_HOST
+    ? { allowedDevOrigins: [process.env.CODEX_PREVIEW_HOST], devIndicators: false }
+    : {}),
   cacheComponents: true,
   partialPrefetching: true,
   redirects() {

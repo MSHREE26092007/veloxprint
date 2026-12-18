@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Search, Ticket, Loader2, AlertCircle, ArrowRight, KeyRound, MessageCircle } from "lucide-react";
-import { fetchMyOrders, recoverOrderAccess } from "@/lib/api";
+import { clearCustomerData, fetchMyOrders, recoverOrderAccess } from "@/lib/api";
 import { normalizeOrderNumber, shopWhatsappUrl } from "@/lib/customer";
 import { inr } from "@/lib/pricing";
 import type { Order } from "@/types/print";
@@ -24,6 +24,8 @@ export default function TrackPage() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearMessage, setClearMessage] = useState("");
   const [orders, setOrders] = useState<Order[]>([]);
   const shopLink = shopWhatsappUrl("Hi VeloxPrint, I need help finding my order.");
 
@@ -38,6 +40,15 @@ export default function TrackPage() {
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, []);
+
+  function forget() {
+    const cleared = clearCustomerData();
+    setOrders([]); setPhone(""); setPin(""); setNumber(""); setError(null);
+    setConfirmClear(false);
+    setClearMessage(cleared
+      ? "Saved passes and personal details were cleared from this browser. Close any other open order tabs."
+      : "Browser storage is unavailable. Clear this site’s data in your browser settings as well.");
+  }
 
   async function recover(event: React.FormEvent) {
     event.preventDefault();
@@ -72,6 +83,19 @@ export default function TrackPage() {
             </Link>
           ))}
       </section>
+
+      {!loading && <section className="rounded-2xl border border-slate-200 bg-white p-4 text-sm">
+        <h2 className="font-bold">Using a shared device?</h2>
+        <p className="mt-1 text-xs text-slate-600">Remove saved passes, contact details, shop preference and cached location from this browser. Your orders stay with the shop.</p>
+        {clearMessage && <p role="status" className="mt-2 text-xs text-indigo-800">{clearMessage}</p>}
+        {confirmClear ? <div className="mt-3 space-y-2">
+          <p className="text-sm font-semibold">Save each order number and PIN first. You’ll need them and your phone number to recover a pass.</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={busy} onClick={forget} className="rounded-xl bg-red-700 px-3 py-2 text-xs font-bold text-white">Clear this browser</button>
+            <button type="button" onClick={() => setConfirmClear(false)} className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold">Cancel</button>
+          </div>
+        </div> : <button type="button" disabled={busy} onClick={() => { setConfirmClear(true); setClearMessage(""); }} className="mt-3 text-xs font-bold text-indigo-700 underline underline-offset-4">Remove saved data</button>}
+      </section>}
 
       <form onSubmit={recover} className="rounded-2xl bg-white border border-slate-200 shadow-sm p-4 space-y-3">
         <h2 className="font-bold flex gap-2 items-center"><KeyRound className="size-4 text-indigo-600" /> Recover a private pickup pass</h2>

@@ -20,7 +20,7 @@ const STEPS = [
   { key: "paid", label: "Paid", sub: "Payment confirmed" },
   { key: "printing", label: "Printing Now", sub: "On the press" },
   { key: "ready", label: "Ready for Pickup", sub: "Come to the counter" },
-  { key: "collected", label: "Collected & Purged", sub: "Files wiped from server" },
+  { key: "collected", label: "Collected & Purged", sub: "Uploaded files deleted" },
 ] as const;
 
 export default function OrderClient({ params }: { params: Promise<{ orderNumber: string }> }) {
@@ -274,7 +274,7 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
           <div className="rounded-2xl border border-slate-900 bg-slate-900 text-white p-4 flex items-start gap-3">
             <span className="grid place-items-center size-9 rounded-xl bg-emerald-500/20 text-emerald-400 shrink-0"><ShieldOff className="size-5" /></span>
             <div>
-              <p className="font-bold text-sm">All files permanently wiped from server</p>
+              <p className="font-bold text-sm">Uploaded files deleted from print storage</p>
               <p className="text-[11px] text-slate-300 mt-0.5">Uploaded document files have been deleted. Order details remain available for your receipt.</p>
             </div>
           </div>

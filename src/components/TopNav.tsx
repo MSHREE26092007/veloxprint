@@ -1,65 +1,28 @@
 "use client";
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { ChevronDown, MapPin, Check, Printer, Ticket, Wallet, LifeBuoy } from "lucide-react";
-import { fetchHubs, savedOrderAccess, type Hub } from "@/lib/api";
-
-/* One shared public poll for hub availability and this device's saved pass. */
-const initialHeader: { hubs: Hub[]; activeOrder: string | null; selectedHubId: string | null } = { hubs: [], activeOrder: null, selectedHubId: null };
-let cache = initialHeader;
-const listeners = new Set<() => void>();
-let timer: ReturnType<typeof setInterval> | null = null;
-let refreshing = false;
-
-async function refresh() {
-  if (refreshing) return;
-  refreshing = true;
-  try {
-    const hubs = await fetchHubs();
-    let selectedHubId: string | null = null;
-    try { selectedHubId = localStorage.getItem("velox_hub"); } catch { /* Optional preference. */ }
-    cache = { hubs, activeOrder: savedOrderAccess()[0]?.orderNumber ?? null, selectedHubId };
-    listeners.forEach(listener => listener());
-  } catch { /* The builder displays actionable availability errors. */ }
-  finally { refreshing = false; }
-}
-
-function subscribeHeader(listener: () => void) {
-  listeners.add(listener);
-  if (!timer) {
-    void refresh(); timer = setInterval(refresh, 5000);
-    window.addEventListener("velox-orders-changed", refresh);
-  }
-  return () => {
-    listeners.delete(listener);
-    if (!listeners.size && timer) { clearInterval(timer); timer = null; window.removeEventListener("velox-orders-changed", refresh); }
-  };
-}
-function useHeaderData() {
-  return useSyncExternalStore(subscribeHeader, () => cache, () => initialHeader);
-}
+import { selectHub, useStorefront } from "@/lib/storefront";
 
 /** Hub status pill with switcher dropdown. */
 export function HubPill() {
-  const { hubs, selectedHubId } = useHeaderData();
+  const { hubs, preferred, status } = useStorefront();
   const [open, setOpen] = useState(false);
-  const [hubId, setHubId] = useState<string | null>(null);
-
-  const shown = hubs.find(h => h.id === (hubId ?? selectedHubId)) ?? hubs.find(h => h.store_status === "open") ?? hubs[0] ?? null;
+  const shown = preferred ?? hubs[0];
   const dot = !shown ? "bg-slate-400" : shown.store_status === "open" ? "bg-emerald-500" : shown.store_status === "busy" ? "bg-amber-500" : "bg-red-500";
 
   return (
     <div className="relative min-w-0">
       <button type="button" onClick={() => setOpen(v => !v)} aria-expanded={open}
-        className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-white pl-2.5 pr-2 py-1.5 text-[11px] sm:text-xs font-semibold text-slate-700 hover:border-indigo-300 max-w-[168px] sm:max-w-[260px] transition">
+        className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-white pl-2.5 pr-2 py-1.5 text-[11px] sm:text-xs font-semibold text-slate-700 hover:border-indigo-300 max-w-full sm:max-w-[230px] transition">
         <span className="relative grid place-items-center shrink-0">
           <span className={`size-2 rounded-full ${dot}`} />
           {shown?.store_status === "open" && <span className={`absolute size-2 rounded-full dot-ping ${dot}`} />}
         </span>
         <span className="truncate">
-          {shown ? <>{shown.name} <span className="text-slate-400">•</span> ~{shown.avg_wait_mins} min</> : "Print hub"}
+          {shown ? <>{shown.name} <span className="text-slate-400">•</span> {preferred ? `~${shown.avg_wait_mins} min` : "Closed"}</> : status === "ready" ? "Orders paused" : "Print hub"}
         </span>
         <ChevronDown className={`size-3.5 text-slate-400 transition shrink-0 ${open ? "rotate-180" : ""}`} />
       </button>
@@ -68,10 +31,10 @@ export function HubPill() {
           <>
             <button aria-hidden tabIndex={-1} className="fixed inset-0 z-30 cursor-default" onClick={() => setOpen(false)} />
             <motion.ul initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}
-              className="absolute left-0 sm:right-0 sm:left-auto z-40 top-[calc(100%+6px)] w-[272px] rounded-2xl border border-[#E2E8F0] bg-white shadow-xl shadow-slate-200/70 p-1.5 space-y-0.5">
+              className="absolute right-0 min-[940px]:left-0 min-[940px]:right-auto z-40 top-[calc(100%+6px)] w-[min(272px,calc(100vw-2rem))] rounded-2xl border border-[#E2E8F0] bg-white shadow-xl shadow-slate-200/70 p-1.5 space-y-0.5">
               {hubs.map(h => (
                 <li key={h.id}>
-                  <button type="button" disabled={!h.is_active || h.store_status === "closed"} onClick={() => { setHubId(h.id); setOpen(false); try { localStorage.setItem("velox_hub", h.id); } catch {} window.dispatchEvent(new CustomEvent("velox-hub-changed", { detail: h.id })); }}
+                  <button type="button" disabled={!h.is_active || h.store_status === "closed"} onClick={() => { selectHub(h.id); setOpen(false); }}
                     className={`w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm hover:bg-slate-50 ${shown?.id === h.id ? "bg-indigo-50" : ""}`}>
                     <MapPin className="size-4 text-slate-400 shrink-0" />
                     <span className="flex-1 min-w-0">
@@ -99,7 +62,7 @@ export function HubPill() {
 /** Public customer navigation. Operator tools live on the separate admin site. */
 export function ViewTabs() {
   const pathname = usePathname();
-  const { activeOrder } = useHeaderData();
+  const { activeOrder } = useStorefront();
   const onOrder = pathname.startsWith("/order/");
   const tabs = [
     { href: "/", label: "Order Print", short: "Print", icon: Printer, active: pathname === "/" },
@@ -112,11 +75,11 @@ export function ViewTabs() {
     <nav className="flex w-full rounded-full bg-slate-100 p-1 gap-0.5" aria-label="Views">
       {tabs.map(t => (
         <Link key={t.label} href={t.href}
-          className={`relative inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-bold whitespace-nowrap transition ${
+          className={`relative inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-bold whitespace-nowrap transition ${
             t.active ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>
           <t.icon className="size-3.5 shrink-0" />
-          <span className="hidden min-[420px]:inline">{t.label}</span>
-          <span className="min-[420px]:hidden">{t.short}</span>
+          <span className="hidden sm:inline">{t.label}</span>
+          <span className="sm:hidden">{t.short}</span>
           {t.live && (
             <span className="relative grid place-items-center shrink-0">
               <span className="size-1.5 rounded-full bg-emerald-500" />

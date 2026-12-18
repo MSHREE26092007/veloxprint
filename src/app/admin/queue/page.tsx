@@ -11,6 +11,7 @@ import {
   downloadFile, purgeOrder, getAdminSecret, setAdminSecret, saveHub, ApiError, type Hub,
 } from "@/lib/api";
 import { DEFAULT_RATES, inr, inrShort, BINDING_LABELS, PAPER_LABELS, type Rates } from "@/lib/pricing";
+import { LaunchChecks } from "@/components/admin/LaunchChecks";
 import { HandoverModal } from "@/components/HandoverModal";
 import { PaymentConfirmationModal } from "@/components/admin/PaymentConfirmationModal";
 import { OrderDetailsModal, orderStage } from "@/components/admin/OrderDetailsModal";
@@ -312,10 +313,15 @@ export default function AdminQueuePage() {
         ))}
       </div>
 
+      <LaunchChecks hubs={hubs} onAdd={() => setHubEditor("new")} onManage={() => {
+        setDrawer(true);
+        requestAnimationFrame(() => document.getElementById("rate-card")?.scrollIntoView({ block: "start" }));
+      }} />
+
       {/* Rate card drawer */}
       <AnimatePresence initial={false}>
         {drawer && (
-          <motion.section initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
+          <motion.section id="rate-card" style={{ scrollMarginTop: "5rem" }} initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
             className="overflow-hidden">
             <div className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4 space-y-4">
               <div className="flex items-center justify-between gap-2">

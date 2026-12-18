@@ -80,6 +80,23 @@ beforeEach(() => {
 });
 
 describe("order creation under ambiguous Supabase responses", () => {
+  it("returns the original Supabase pass when the same checkout is retried with new item IDs", async () => {
+    const { submitCheckout } = await import("../server/checkout");
+    const first = await submitCheckout(input(), "f".repeat(64));
+    const second = await submitCheckout(input(), "f".repeat(64));
+    expect(second.replay).toBe(true);
+    expect(second.order.id).toBe(first.order.id);
+    expect(second.token).toBe(first.token);
+    expect(state.remove).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale reviewed price before committing to Supabase", async () => {
+    await expect(createOrderDb({ ...input(), expectedTotalPaise: 401 })).rejects.toMatchObject({ status: 409 });
+    expect(state.order).toBeNull();
+    expect(state.remove).not.toHaveBeenCalled();
+    expect((await createOrderDb({ ...input(), expectedTotalPaise: 400 })).totalAmount).toBe(4);
+  });
+
   it("recovers the committed order and its pickup pass after a lost transaction response", async () => {
     state.mode = "transport-error";
     const order = await createOrderDb(input());

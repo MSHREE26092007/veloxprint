@@ -6,7 +6,8 @@ import { normalizePhone, phoneLookupVariants } from "@/lib/customer";
 import type { Order, OrderItem, PrintHub } from "@/types/print";
 import type { OtpVerdict } from "@/lib/otp";
 import type { PaymentConfirmation } from "./orders";
-import { ApiError } from "./http";
+import { acceptsOrders, isSampleHub } from "@/lib/hubs";
+import { ApiError, verifyReviewedTotal } from "./http";
 
 /** SQLite is loaded only in local mode; importing this module never opens a database on disk. */
 export const mode: "supabase" | "local" = isSupabaseConfigured ? "supabase" : "local";
@@ -191,12 +192,13 @@ export async function recoverOrderAccessDb(number: string, phone: string, pin: s
 export interface CreateInput {
   accessTokenHash: string; customerName: string; customerPhone: string; hubId: string | null;
   fulfillmentType: Order["fulfillmentType"]; deliveryAddress: string | null;
+  expectedTotalPaise?: number;
   items: Omit<OrderItem, "orderId" | "storagePath" | "isFilePurged">[];
   files: { itemId: string; name: string; bytes: Buffer }[];
 }
 
 /** Input files are validated/counts derived on the server before reaching this transaction. */
-export async function createOrderDb(input: CreateInput): Promise<Order> {
+export async function createOrderDb(input: CreateInput, checkoutId?: string): Promise<Order> {
   if (!/^[a-f\d]{64}$/i.test(input.accessTokenHash)) throw new ApiError("A secure order access token is required");
   const ids = new Map(input.items.map(item => [item.id, randomUUID()]));
   const normalized = {
@@ -212,20 +214,21 @@ export async function createOrderDb(input: CreateInput): Promise<Order> {
   if (mode === "local") {
     const local = await import("./orders");
     for (let attempt = 0; attempt < 3; attempt++) {
-      try { return local.createOrder({ ...normalized, orderNumber: number(), pickupPin }); }
+      try { return local.createOrder({ ...normalized, orderNumber: number(), pickupPin }, checkoutId); }
       catch (error) { if (!(error instanceof Error && error.message.includes("orders.order_number")) || attempt === 2) throw error; }
     }
     throw new Error("Could not allocate an order number");
   }
   const sb = await service();
   const hubs = await listHubs();
-  if (!hubs.some(h => h.id === input.hubId && h.store_status !== "closed")) throw new ApiError("Select an available print hub", 409);
+  if (!hubs.some(h => h.id === input.hubId && acceptsOrders(h) && (process.env.NODE_ENV !== "production" || !isSampleHub(h)))) throw new ApiError("Select an available print hub", 409);
   const rates = await getRatesDb();
   const bill = computeBill(normalized.items, input.fulfillmentType, rates.gstPercent > 0, rates);
   if (!Number.isFinite(bill.total) || bill.total < 0 || bill.total > 9_999_999) {
     throw new ApiError("The order total is outside the supported range. Split this order or contact the shop.");
   }
-  const id = randomUUID();
+  verifyReviewedTotal(bill.total, input.expectedTotalPaise);
+  const id = checkoutId ?? randomUUID();
   const paths = new Map<string, string>();
   let committed = false;
   let cleanupSafe = true;
@@ -403,8 +406,8 @@ export async function checkBackendHealthDb(): Promise<{ ok: boolean; problems: s
     }
     await getRatesDb();
     const hubs = await listHubs();
-    if (!hubs.some(h => h.store_status !== "closed")) problems.push("Configure at least one active, open print hub.");
-    if (process.env.NODE_ENV === "production" && hubs.some(h => ["Campus Gate Hub", "Central Library Kiosk", "Market Square Express"].includes(h.name))) {
+    if (!hubs.some(h => acceptsOrders(h) && (process.env.NODE_ENV !== "production" || !isSampleHub(h)))) problems.push("Configure at least one active, open print hub.");
+    if (process.env.NODE_ENV === "production" && hubs.some(isSampleHub)) {
       problems.push("Replace the sample print hubs with your real shop details.");
     }
   } catch { problems.push("The configured database or storage is unavailable. Check credentials and migrations."); }

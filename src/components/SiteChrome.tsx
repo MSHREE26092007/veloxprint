@@ -56,22 +56,22 @@ export function SiteChrome({ children, instagramUrl, instagramLabel }: {
   return (
     <>
       <header className="sticky top-0 z-40 bg-white/92 backdrop-blur border-b border-[#E2E8F0]">
-        <div className="mx-auto max-w-3xl px-4 py-2 sm:h-14 sm:py-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="mx-auto max-w-5xl px-4 py-2 min-[940px]:h-14 min-[940px]:py-0 flex flex-col min-[940px]:flex-row min-[940px]:items-center min-[940px]:justify-between gap-3">
           <div className="flex items-center justify-between gap-3 min-w-0">
             <Link href="/" className="flex items-center gap-2 shrink-0">
               <span className="grid place-items-center size-8 rounded-[10px] bg-[#4F46E5] text-white shadow-sm shadow-indigo-200"><Printer className="size-4.5" /></span>
               <span className="font-display font-extrabold text-lg tracking-tight">Velox<span className="text-[#4F46E5]">Print</span></span>
             </Link>
-            <div className="sm:hidden min-w-0"><HubPill /></div>
+            <div className="min-[940px]:hidden min-w-0"><HubPill /></div>
           </div>
           <div className="flex items-center gap-3 min-w-0">
-            <div className="hidden sm:block"><HubPill /></div>
-            <div className="w-full sm:w-auto"><ViewTabs /></div>
+            <div className="hidden min-[940px]:block"><HubPill /></div>
+            <div className="w-full min-[940px]:w-auto"><ViewTabs /></div>
           </div>
         </div>
       </header>
-      <main className="flex-1 mx-auto w-full max-w-3xl px-4 py-5 pb-44 sm:pb-10 min-w-0">{children}</main>
-      <footer className="border-t border-[#E2E8F0] bg-white">
+      <main className="flex-1 mx-auto w-full max-w-3xl px-4 py-5 pb-10 min-w-0">{children}</main>
+      <footer className={`border-t border-[#E2E8F0] bg-white ${pathname === "/" ? "pb-44" : ""}`}>
         <div className="mx-auto max-w-3xl px-4 py-4 space-y-2">
           <div className="flex items-start gap-2 text-xs text-slate-500">
             <ShieldCheck className="size-4 shrink-0 text-[#10B981] mt-0.5" />
@@ -81,6 +81,7 @@ export function SiteChrome({ children, instagramUrl, instagramLabel }: {
           <nav className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold" aria-label="Footer">
             <Link href="/track" className="text-[#4F46E5] hover:text-[#4338CA]">Track my order</Link>
             <Link href="/help" className="text-[#4F46E5] hover:text-[#4338CA]">Help &amp; FAQ</Link>
+            <Link href="/help#privacy" className="text-indigo-700 hover:underline">Privacy &amp; files</Link>
             {instagramUrl && <a href={instagramUrl} target="_blank" rel="noreferrer me" className="inline-flex items-center gap-1.5 text-[#4F46E5] hover:text-[#4338CA]">
               <InstagramGlyph className="size-3.5" /> Follow {instagramLabel}
             </a>}

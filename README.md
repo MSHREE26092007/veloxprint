@@ -2,11 +2,21 @@
 
 Mobile-first print ordering with a customer pickup pass, private document uploads, verified payment, and an operator queue.
 
-The complete workflow is: upload → select print options and shop → place order → verify payment → print → mark ready → verify the customer's PIN → collect and delete documents.
+Choose files → select print options and a shop → review the bill → submit → verify payment → print → mark ready → verify the customer's PIN → collect and delete documents.
+
+## Before taking orders
+
+1. Unlock **VeloxPrint Admin → Orders & print approvals** with the operator key. Open **Launch checks**. If no real shop is available, use **Set up a shop** or edit a location under **Rates & shops**.
+2. Enter the real shop name, full address and estimated wait. Coordinates are optional. Keep it closed until staff have confirmed the rate card, delivery coverage, tax, payment recipient and support contact. Deactivate the three sample locations. Production hides them and refuses orders for them.
+3. When staff can fulfill orders, enable **Active and visible to customers**, set the status to **Open** or **Busy** and save. Both statuses allow new orders. **Closed** stops new orders at that shop.
+4. Choose **Recheck**. Read any reported problems and check that the customer site lists the right location. The health endpoint can return HTTP 200 with `productionReady: false` if storage works but configuration is incomplete.
+5. Before advertising the service, complete a controlled acceptance order with a non-sensitive document. Check the bill, verify the payment against the actual receipt, open the file, approve printing, verify the PIN and confirm physical deletion in storage. Verify scheduled cleanup and support arrangements separately.
+
+If no shop can accept orders, the storefront pauses new uploads and standalone UPI instructions. Existing passes remain available through **Track my order**. A visible tab rechecks shop availability every 30 seconds, on focus and on request. The paused screen retains an in-progress draft while the order page stays open.
 
 ## Run locally
 
-Use Node.js 24 LTS and npm.
+Use Node.js 24 LTS and npm. The build includes the three Fontsource variable fonts from the lockfile and can run without contacting Google Fonts.
 
 ~~~bash
 npm ci
@@ -16,7 +26,7 @@ npm run dev
 
 Open http://localhost:3000. The setup command creates a private operator key in the ignored .env.local file. Open /admin/queue directly to unlock **VeloxPrint Admin** with that key; the customer navigation does not link to administration. Keep the key private.
 
-Local development uses SQLite at data/xerox.db and files in data/uploads. Example shops are seeded only for development. Real production shop details can be entered under **Shop Queue → Rate card → Shop details & locations**.
+Local development uses SQLite at data/xerox.db and files in data/uploads. Example shops are seeded only for development. Real production shop details can be entered under **Rates & shops → Shop details & locations**.
 
 There are no fake customer payment confirmations. The default payment mode accepts counter payments; only the unlocked operator terminal can confirm receipt. Set a real merchant VPA to additionally display manual UPI instructions.
 
@@ -28,7 +38,9 @@ There are no fake customer payment confirmations. The default payment mode accep
 - The server reads the actual file, counts PDF pages, validates page ranges and print options, and recomputes every charge. Client-provided page counts and prices are ignored.
 - Choose B&W/colour, single/double sided, paper, orientation, copies, page selections and finishing.
 - Pickup and delivery both require an active shop that is not closed. Delivery captures the address; the shop arranges delivery.
-- Location permission is optional. HTTPS or localhost is required for browser location, and manual shop selection remains available.
+- Location permission is optional. HTTPS or localhost is required for browser location, and manual shop selection remains available. Attaching coordinates to a delivery requires a separate opt-in.
+- **Review order** shows the shop, delivery address, contact details, print specifications, finishing, GST and total before files leave the browser. The server rejects a changed total with HTTP 409 and asks for a new review.
+- **Track my order → Remove saved data** clears customer passes, contact details, shop preference and cached location for the current browser origin. Save the order numbers and PINs first. The shop retains its records. **Help → Privacy & files** explains document handling and cleanup limits.
 - Save a private pass with order number, QR code and four-digit PIN. Recent orders are available on the same device.
 - Recover a pass on another device using **order number + phone number + PIN**. Recovery rotates the access credential, so older saved sessions must recover again.
 - The customer sees pending, paid, printing, ready and collected status, with periodic updates.
@@ -182,13 +194,15 @@ For more frequent retries, change the cron schedule to a frequency supported by 
 
 Use a **never-versioned** print-documents bucket. The health check rejects reported ENABLED and SUSPENDED versioning because both retain old object versions; suspending versioning is not sufficient. Older Storage responses may omit this metadata, so verify the setting in the dashboard as well. After successful cleanup, original documents are removed from that bucket or local upload directory. Order metadata remains available for receipts. The application does not erase external backup copies.
 
+When an order response is interrupted, keep the review open and choose **Retry checkout**. The same draft uses the same private retry key and order ID. A matching committed order returns its original pass without creating another job. The original access must still be valid. Changing the document or order details with the same key fails. The key lives only in the current review, so after a reload or a new review, check with staff before reordering. Keep request bodies out of logs. They contain private documents and the retry key. Older API clients without a retry key or reviewed total retain their original behavior.
+
 If an order-creation response is lost and the database cannot confirm whether it committed, uploaded files are intentionally retained to avoid deleting a valid order's documents. These ambiguous attempts require operator reconciliation in the database and Storage. Automated orphan deletion is not implemented; a safe version needs a durable upload ledger and a transaction fence against delayed creation. A missing response alone is not evidence that a file can be deleted.
 
 ### 5. Readiness and live acceptance
 
 Open /api/healthz. It checks the actual database schema, Storage bucket privacy, shop availability, and required configuration. It reports productionReady:false for incomplete setup, sample production shops, test-only Razorpay configuration or unavailable storage.
 
-A green health response is a configuration/database check. Before taking real orders, also verify a deployed test upload, payment, authenticated printing, PIN handover and actual deletion. The site needs HTTPS for location and UPI/browser capabilities.
+A green health response is a configuration/database check. Before taking real orders, also verify a deployed test upload, payment, authenticated printing, PIN handover and actual deletion. The site needs HTTPS for location and UPI/browser capabilities. Document deletion follows verified handover. Uncollected orders have no automatic expiration. Establish and communicate a retention and cancellation process for abandoned orders before launch.
 
 ## Self-hosted production
 

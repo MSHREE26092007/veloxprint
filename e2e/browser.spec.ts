@@ -4,7 +4,7 @@ import { ADMIN, orderMeta, pdfBytes, testHub } from "./helpers";
 import type { Order } from "../src/types/print";
 import type { PaymentConfig } from "../src/types/payments";
 
-test("customer uploads, saves a private pass, and shop completes the order", async ({ page, browser, request }) => {
+test("customer uploads, saves a private pass, and shop completes the order", async ({ page, browser, request, isMobile }) => {
   await testHub(request);
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -16,13 +16,34 @@ test("customer uploads, saves a private pass, and shop completes the order", asy
   await page.getByLabel("Upload documents").setInputFiles({ name: "browser-order.pdf", mimeType: "application/pdf", buffer: await pdfBytes() });
   await page.getByPlaceholder("Aarav Sharma").fill("Browser Customer");
   await page.getByPlaceholder("98765 43210").fill("9876543211");
-  const place = page.getByRole("button", { name: /Place order/ });
-  await expect(place).toBeEnabled();
+  const review = page.getByRole("button", { name: /Review order/ });
+  await expect(review).toBeEnabled();
+  await review.click();
+  const summary = page.getByRole("dialog", { name: "Review your order" });
+  await expect(summary.getByText("browser-order.pdf")).toBeVisible();
+  await expect(summary.getByText("₹6.00").first()).toBeVisible();
+  await summary.getByRole("button", { name: "Edit" }).click();
+  await expect(summary).toBeHidden();
+  await review.click();
+  const place = summary.getByRole("button", { name: "Place order" });
+  // Lose the first desktop response after a real commit. A retry should recover the same pass.
+  let original: Order | undefined;
+  if (!isMobile) {
+    await page.route("**/api/orders/create", async route => {
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(201);
+      original = await committed.json();
+      await route.fulfill({ status: 503, json: { error: "Response interrupted" } });
+    }, { times: 1 });
+    await place.click();
+    await expect(summary.getByText(/avoid a duplicate/)).toBeVisible();
+  }
   const responsePromise = page.waitForResponse(response => response.url().endsWith("/api/orders/create") && response.request().method() === "POST");
-  await place.click();
+  await summary.getByRole("button", { name: isMobile ? "Place order" : "Retry checkout" }).click();
   const response = await responsePromise;
-  expect(response.status(), await response.text()).toBe(201);
+  expect(response.status(), await response.text()).toBe(isMobile ? 201 : 200);
   const order = await response.json();
+  if (!isMobile) expect(order.id).toBe(original?.id);
   await expect.poll(() => page.evaluate(() => localStorage.getItem("velox_order_access_v1"))).toContain(order.id);
   await page.goto("/order/" + order.orderNumber);
   await expect(page.getByText("#" + order.orderNumber, { exact: true })).toBeVisible();
@@ -114,12 +135,24 @@ test("customer uploads, saves a private pass, and shop completes the order", asy
   await expect(job).toHaveCount(0);
   await page.reload();
   await expect(page.getByText("COLLECTED", { exact: true })).toBeVisible();
-  await expect(page.getByText(/All files permanently wiped from server/)).toBeVisible();
+  await expect(page.getByText("Uploaded files deleted from print storage")).toBeVisible();
+  await page.goto("/track");
+  await expect(page.getByText("#" + order.orderNumber, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Remove saved data" }).click();
+  await page.getByRole("button", { name: "Clear this browser" }).click();
+  await expect(page.getByText(/Saved passes and personal details were cleared/)).toBeVisible();
+  await page.goto("/order/" + order.orderNumber);
+  await expect(page.getByRole("heading", { name: "Open your private pickup pass" })).toBeVisible();
+  await page.getByLabel("Order phone number").fill("9876543211");
+  await page.getByLabel("Pickup PIN", { exact: true }).fill(order.pickupPin);
+  await page.getByRole("button", { name: "Open pass", exact: true }).click();
+  await expect(page.getByText("COLLECTED", { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
   await operatorContext.close();
 });
 
 test("customer payment page displays the configured QR and UPI without confirming an order", async ({ page, context }) => {
+  await page.route("**/api/hubs", route => route.fulfill({ json: [openHub] }));
   const upiId = "qa-print@upi";
   const payee = "QA Print Counter";
   const qrPath = "/payments/e2e-merchant-qr.png";
@@ -172,7 +205,7 @@ test("customer payment page displays the configured QR and UPI without confirmin
 });
 
 test("payment status waits for configuration and uses Razorpay reconciliation", async ({ page, request }) => {
-  // One synthetic order per browser project keeps the full suite at eight create requests.
+  // Reuse a single synthetic order per project to stay within the production request budget.
   const hub = await testHub(request);
   const created = await request.post("/api/orders/create", { multipart: {
     meta: JSON.stringify(orderMeta(hub.id)),
@@ -225,4 +258,100 @@ test("payment status waits for configuration and uses Razorpay reconciliation", 
   } finally {
     configGate.resolve();
   }
+});
+
+const openHub = {
+  id: "available", name: "Main Street Print", address: "17 Main Street", store_status: "busy",
+  avg_wait_mins: 20, is_active: true,
+};
+
+test("no shops pauses checkout and direct UPI, rechecking restores a draft", async ({ page }) => {
+  let mode = "empty";
+  await page.route("**/api/hubs", route => {
+    if (mode === "error") return route.fulfill({ status: 503, json: { error: "Offline" } });
+    const hubs = mode === "empty" ? [] : [{ ...openHub, store_status: mode }];
+    return route.fulfill({ json: hubs });
+  });
+  await page.route("**/api/payments/config", route => route.fulfill({ json: { upiId: "qa@upi", upiPayeeName: "Test" } }));
+  await page.goto("/");
+  const paused = page.getByText("New orders are paused");
+  await expect(paused).toBeVisible();
+  await expect(page.getByLabel("Upload documents")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "View my orders" })).toHaveAttribute("href", "/track");
+  const retry = page.getByRole("button", { name: "Check again" });
+  mode = "error";
+  await retry.click();
+  await expect(page.getByText(/couldn’t check shop availability/)).toBeVisible();
+  mode = "busy";
+  await retry.click();
+  await page.getByLabel("Upload documents").setInputFiles({ name: "draft.pdf", mimeType: "application/pdf", buffer: await pdfBytes() });
+  await expect(page.getByText("draft.pdf", { exact: true })).toBeVisible();
+  mode = "closed";
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(paused).toBeVisible();
+  await expect(page.getByText(/Keep this tab open/)).toBeVisible();
+  mode = "open";
+  await retry.click();
+  await expect(page.getByText("draft.pdf", { exact: true })).toBeVisible();
+  mode = "closed";
+  await page.goto("/payment");
+  await expect(paused).toBeVisible();
+  await expect(page.getByText("qa@upi")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Open UPI app" })).toHaveCount(0);
+});
+
+test("operator sees a failed readiness check and can set up a shop", async ({ page }) => {
+  let added = false;
+  await page.route("**/api/hubs?all=1", route => route.fulfill({ json: added ? [openHub] : [] }));
+  await page.route("**/api/hubs", async route => {
+    if (route.request().method() !== "PUT") return route.continue();
+    expect(route.request().postDataJSON()).toMatchObject({ name: openHub.name, address: openHub.address, is_active: true, store_status: "open" });
+    added = true;
+    return route.fulfill({ json: openHub });
+  });
+  await page.route("**/api/healthz", route => route.fulfill({ status: added ? 200 : 503, json: {
+    productionReady: added, mode: "supabase", paymentsMode: "manual",
+    problems: added ? [] : ["Configure at least one active, open print hub."],
+  } }));
+  await page.goto("/admin/queue");
+  await expect(page.getByRole("region", { name: "Launch checks" })).toHaveCount(0);
+  await page.locator('input[type="password"]').fill(ADMIN["x-velox-admin"]);
+  await page.getByRole("button", { name: "Unlock terminal" }).click();
+  await expect(page.getByText("Configure at least one active, open print hub.")).toBeVisible();
+  await page.getByRole("button", { name: "Set up a shop" }).click();
+  await page.getByLabel("Shop name").fill(openHub.name);
+  await page.getByLabel("Full address").fill(openHub.address);
+  await page.getByRole("button", { name: "Save hub" }).click();
+  await expect(page.getByText("Configuration passed")).toBeVisible();
+  await expect(page.getByText("1 active shop accepting orders")).toBeVisible();
+  await page.getByRole("button", { name: "Review rates and locations" }).click();
+  await expect(page.getByText("Live rate card", { exact: true })).toBeVisible();
+});
+
+test("delivery review keeps location optional and handles a price change before upload", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("velox_location", JSON.stringify({ lat: 13.0827, lng: 80.2707, accuracy: 10 })));
+  await page.route("**/api/hubs", route => route.fulfill({ json: [openHub] }));
+  await page.goto("/");
+  await page.getByLabel("Upload documents").setInputFiles({ name: "delivery.pdf", mimeType: "application/pdf", buffer: await pdfBytes() });
+  await page.getByPlaceholder("Aarav Sharma").fill("Delivery Customer");
+  await page.getByPlaceholder("98765 43210").fill("9876543211");
+  await page.getByRole("button", { name: /Hyperlocal Delivery/ }).click();
+  await page.getByLabel("Delivery address").fill("Main Street\nBuilding 4, Floor 1");
+  await page.getByRole("button", { name: /Review order/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Review your order" });
+  await expect(dialog.getByText("Main Street Building 4, Floor 1", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("₹31.00")).toBeVisible();
+  await dialog.getByRole("button", { name: "Edit" }).click();
+  await page.getByLabel("Include GPS coordinates").check();
+  await page.getByRole("button", { name: /Review order/ }).click();
+  await expect(dialog.getByText(/GPS 13.08270, 80.27070/)).toBeVisible();
+  await page.route("**/api/rates", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ json: { ...await response.json(), deliveryFee: 40 } });
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(dialog.getByRole("button", { name: "Place order" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: /Review order/ }).click();
+  await expect(dialog.getByText("₹46.00")).toBeVisible();
 });

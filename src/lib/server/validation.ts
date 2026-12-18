@@ -87,7 +87,7 @@ async function countPages(file: File, bytes: Buffer, budget: InspectionBudget): 
 }
 
 /** Never trust client page counts, totals, filenames or print option values. */
-export async function validateOrderForm(form: FormData): Promise<Omit<CreateInput, "accessTokenHash">> {
+export async function validateOrderForm(form: FormData): Promise<Omit<CreateInput, "accessTokenHash"> & { retryKey?: string }> {
   const raw = form.get("meta");
   if (typeof raw !== "string" || raw.length > 50_000 || form.getAll("meta").length !== 1)
     throw new ApiError("Order metadata is missing or too large.");
@@ -95,6 +95,11 @@ export async function validateOrderForm(form: FormData): Promise<Omit<CreateInpu
   try { meta = record(JSON.parse(raw)); }
   catch { throw new ApiError("Order metadata must be valid JSON."); }
 
+  const retryKey = meta.retryKey === undefined ? undefined : text(meta.retryKey, "Checkout key", 64, 64);
+  const expectedTotalPaise = meta.expectedTotalPaise;
+  if (expectedTotalPaise !== undefined && (typeof expectedTotalPaise !== "number"
+    || !Number.isSafeInteger(expectedTotalPaise) || expectedTotalPaise < 0))
+    throw new ApiError("Review the order total and try again.");
   const customerName = text(meta.customerName, "Customer name", 100);
   const customerPhone = normalizePhone(text(meta.customerPhone, "Phone number", 24));
   if (!/^\d{10}$/.test(customerPhone) || /^(\d)\1{9}$/.test(customerPhone))
@@ -149,5 +154,5 @@ export async function validateOrderForm(form: FormData): Promise<Omit<CreateInpu
     if (key !== "meta" && (!key.startsWith("file_") || !expected.has(key.slice(5))))
       throw new ApiError("The upload contains an unexpected file.");
   }
-  return { customerName, customerPhone, hubId, fulfillmentType, deliveryAddress, items, files };
+  return { customerName, customerPhone, hubId, fulfillmentType, deliveryAddress, items, files, expectedTotalPaise, retryKey };
 }

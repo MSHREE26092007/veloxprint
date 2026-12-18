@@ -38,6 +38,36 @@ afterAll(() => {
 });
 
 describe("durable order storage", () => {
+  it("deduplicates concurrent checkouts without deleting the winning files or reviving rotated access", async () => {
+    const { submitCheckout } = await import("../server/checkout");
+    const { accessTokenHash, ...draft } = input();
+    const key = hash(randomUUID());
+    const [first, second] = await Promise.all([submitCheckout(draft, key), submitCheckout(draft, key)]);
+    expect(first.order.id).toBe(second.order.id);
+    expect(first.token).toBe(second.token);
+    expect([first.replay, second.replay].sort()).toEqual([false, true]);
+    expect(fs.readdirSync(path.join(directory, "uploads", first.order.id))).toHaveLength(1);
+    expect((await repo.localFileBytes(first.order.items[0].id))?.bytes.toString()).toBe("server-validated-test-document");
+    const changedFile = { ...draft.files[0], bytes: Buffer.from("different file") };
+    await expect(submitCheckout({ ...draft, files: [changedFile] }, key)).rejects.toMatchObject({ status: 409 });
+    await expect(submitCheckout({ ...draft, customerPhone: "9876543211" }, key)).rejects.toMatchObject({ status: 409 });
+    db.prepare("UPDATE orders SET access_token_hash=? WHERE id=?").run(accessTokenHash, first.order.id);
+    await expect(submitCheckout(draft, key)).rejects.toMatchObject({ status: 409 });
+    await expect(submitCheckout(draft, "malformed")).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("rolls back and cleans up a stale price before saving an order", async () => {
+    const count = () => db.prepare("SELECT count(*) AS n FROM orders").get();
+    const before = count();
+    const uploads = path.join(directory, "uploads");
+    const folders = fs.readdirSync(uploads);
+    await expect(repo.createOrderDb({ ...input(), expectedTotalPaise: 399 })).rejects.toMatchObject({ status: 409 });
+    expect(count()).toEqual(before);
+    expect(fs.readdirSync(uploads)).toEqual(folders);
+    const order = await repo.createOrderDb({ ...input(), expectedTotalPaise: 400 });
+    expect(order.totalAmount).toBe(4);
+  });
+
   it("stores all files, ignores client totals, uses server IDs, and never returns the access hash", async () => {
     const submitted = input();
     const order = await repo.createOrderDb(submitted);

@@ -88,6 +88,19 @@ async function multipleInput(file: File, count: number): Promise<FormData> {
   return form;
 }
 
+describe("reviewed order totals", () => {
+  it.each([-1, 0.5, "400", null])("rejects an invalid amount in paise (%s)", async value => {
+    const form = await input();
+    form.set("meta", JSON.stringify({ ...JSON.parse(String(form.get("meta"))), expectedTotalPaise: value }));
+    await expect(validateOrderForm(form)).rejects.toThrow("Review the order total");
+  });
+  it("preserves the reviewed total separately from the server calculation", async () => {
+    const form = await input();
+    form.set("meta", JSON.stringify({ ...JSON.parse(String(form.get("meta"))), expectedTotalPaise: 10800 }));
+    expect((await validateOrderForm(form)).expectedTotalPaise).toBe(10800);
+  });
+});
+
 describe("server document validation", () => {
   it("derives the real page count and filename and discards client prices and identifiers", async () => {
     const order = await validateOrderForm(await input());
