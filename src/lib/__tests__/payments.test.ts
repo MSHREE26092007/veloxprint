@@ -452,12 +452,25 @@ describe("payment endpoint authorization", () => {
   });
   it("hides pickup PIN and storage paths from manual operator confirmation", async () => {
     guard.isOperatorAuthorized.mockReturnValue(true);
-    const result = await manualPayment(request("/api/orders/verify-upi", { orderId: order.id }));
+    const result = await manualPayment(request("/api/orders/verify-upi", { orderId: order.id, paymentRef: "CASH-COUNTER" }));
     const value = await result.json();
     expect(result.status).toBe(200);
     expect(value.pickupPin).toBe("");
     expect(value.items[0].storagePath).toBeNull();
     expect(db.confirmPayment).toHaveBeenCalledWith(order.id, expect.objectContaining({ method: "manual" }));
+  });
+  it("assigns one stable ID across orders for the same bank transfer", async () => {
+    guard.isOperatorAuthorized.mockReturnValue(true);
+    await manualPayment(request("/api/orders/verify-upi", { orderId: order.id, paymentRef: "UPI:abc 123-456" }));
+    db.getOrderDb.mockResolvedValue({ ...order, id: "second-order" });
+    await manualPayment(request("/api/orders/verify-upi", { orderId: "second-order", paymentRef: "UPI:ABC123456" }));
+    expect(db.confirmPayment.mock.calls.map(call => call[1].paymentId)).toEqual(["UPI:ABC123456", "UPI:ABC123456"]);
+  });
+  it.each([undefined, "UPI:", "UPI: --", "UPI:12", ["UPI:123"]])("rejects missing or invalid receipts %j", async paymentRef => {
+    guard.isOperatorAuthorized.mockReturnValue(true);
+    const response = await manualPayment(request("/api/orders/verify-upi", { orderId: order.id, paymentRef }));
+    expect(response.status).toBe(400);
+    expect(db.confirmPayment).not.toHaveBeenCalled();
   });
   it("uses separate stable cash references for different orders", async () => {
     guard.isOperatorAuthorized.mockReturnValue(true);

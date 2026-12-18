@@ -89,6 +89,16 @@ async function multipleInput(file: File, count: number): Promise<FormData> {
 }
 
 describe("server document validation", () => {
+  it("handles multiline delivery addresses and validates the expected amount", async () => {
+    const form = await input();
+    const meta = JSON.parse(String(form.get("meta")));
+    form.set("meta", JSON.stringify({ ...meta, fulfillmentType: "delivery", deliveryAddress: "Flat 12\nNorth Road", expectedTotalPaise: 1234 }));
+    expect(await validateOrderForm(form)).toMatchObject({ deliveryAddress: "Flat 12, North Road", expectedTotalPaise: 1234 });
+    for (const expectedTotalPaise of ["1234", -1, 0.1, null]) {
+      form.set("meta", JSON.stringify({ ...meta, expectedTotalPaise }));
+      await expect(validateOrderForm(form)).rejects.toThrow("Invalid order estimate");
+    }
+  });
   it("derives the real page count and filename and discards client prices and identifiers", async () => {
     const order = await validateOrderForm(await input());
     expect(order.items[0]).toMatchObject({ detectedPages: 3, billablePages: 3, itemTotal: 0, fileName: "real-document.pdf", copies: 2 });

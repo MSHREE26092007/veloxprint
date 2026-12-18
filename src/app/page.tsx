@@ -16,7 +16,10 @@ import {
   type Binding, type ColorMode, type Orientation, type PaperType, type Rates, type Sides,
 } from "@/lib/pricing";
 import { ACCEPTED_EXT, MAX_FILE_BYTES, MAX_TOTAL_FILE_BYTES, MAX_FILES, detectPages, fileKind, fileThumbnail } from "@/lib/pdfParser";
-import { fetchHubs, fetchRates, createOrder, type Hub } from "@/lib/api";
+import { ApiError, fetchRates, createOrder, type Hub } from "@/lib/api";
+import { acceptsOrders } from "@/lib/hub-availability";
+import { refreshShops, useShopStatus } from "@/lib/useShopStatus";
+import { OrderingNotice } from "@/components/OrderingNotice";
 import { normalizePhone } from "@/lib/customer";
 import { makeSamplePdf } from "@/lib/samplePdf";
 import { UpiPaymentModal } from "@/components/UpiPaymentModal";
@@ -71,7 +74,10 @@ function KindIcon({ name }: { name: string }) {
 export default function HomePage() {
   const router = useRouter();
   const [rates, setRates] = useState<Rates>(DEFAULT_RATES);
-  const [hubs, setHubs] = useState<Hub[]>([]);
+  const { hubs, state, selectedHubId } = useShopStatus();
+  const available = state === "ready" && hubs.some(acceptsOrders);
+  const paused = state === "ready" && !available;
+  const [shareGps, setShareGps] = useState(false);
   const [files, setFiles] = useState<UiFile[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -82,6 +88,7 @@ export default function HomePage() {
   const [phone, setPhone] = useState("");
   const [configReady, setConfigReady] = useState(false);
   const [configLoading, setConfigLoading] = useState(true);
+  const ratesSequence = useRef(0);
   const [placing, setPlacing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sampleBusy, setSampleBusy] = useState(false);
@@ -94,18 +101,18 @@ export default function HomePage() {
     fileState.current.forEach(file => { if (file.thumb?.startsWith("blob:")) URL.revokeObjectURL(file.thumb); });
   }, []);
 
-  const loadConfiguration = useCallback(() => Promise.all([fetchRates(), fetchHubs()]).then(([currentRates, currentHubs]) => {
-      setRates(currentRates); setHubs(currentHubs);
-      let saved: string | null = null;
-      try { saved = localStorage.getItem("velox_hub"); } catch { /* Optional preference. */ }
-      setHubId(current => currentHubs.find(h => h.id === current && h.is_active && h.store_status !== "closed")?.id
-        ?? currentHubs.find(h => h.id === saved && h.is_active && h.store_status !== "closed")?.id
-        ?? currentHubs.find(h => h.is_active && h.store_status !== "closed")?.id ?? "");
+  const loadConfiguration = useCallback(() => {
+    const sequence = ++ratesSequence.current;
+    return fetchRates().then(currentRates => {
+      if (sequence !== ratesSequence.current) return;
+      setRates(currentRates);
       setConfigReady(true);
-    }).catch(cause => {
-      setConfigReady(false);
-      setError(cause instanceof Error ? cause.message : "Could not load current prices and shops. Please retry.");
-    }).finally(() => setConfigLoading(false)), []);
+    }).catch(() => {
+      if (sequence === ratesSequence.current) setConfigReady(false);
+    }).finally(() => {
+      if (sequence === ratesSequence.current) setConfigLoading(false);
+    });
+  }, []);
   useEffect(() => {
     void loadConfiguration().then(() => {
       try {
@@ -135,7 +142,10 @@ export default function HomePage() {
   const distOf = useCallback((hub: Hub) => ranked.find(entry => entry.hub.id === hub.id)?.dist ?? null, [ranked]);
 
   // Derive the GPS default without a second render; an explicit choice takes precedence.
-  const effectiveHubId = !userPickedHub && loc ? pickNearestHub(ranked)?.id ?? hubId : hubId;
+  // Never move an explicit selection to another shop when the first one closes.
+  const defaultId = hubs.find(h => h.id === selectedHubId && acceptsOrders(h))?.id
+    ?? hubs.find(acceptsOrders)?.id ?? "";
+  const effectiveHubId = userPickedHub ? hubId : loc ? pickNearestHub(ranked)?.id ?? "" : defaultId;
 
   const specs = useMemo(() => files.map(f => {
     const pages = parsePageRange(f.pageRange, f.pages ?? 1);
@@ -152,14 +162,16 @@ export default function HomePage() {
   }), [files.length, specs]);
 
   const hub = hubs.find(h => h.id === effectiveHubId);
-  const missing = !configReady ? "Load current shop prices to continue"
+  const missing = paused ? "No shops are accepting new orders"
+    : !available ? "Check shop availability to continue"
+    : !configReady ? "Load current shop prices to continue"
     : !files.length ? "Add a file to start"
     : files.some(f => f.error) ? "Remove or replace the unreadable file"
     : files.some(f => f.rangeError) ? "Fix the highlighted page range"
     : files.some(f => f.pages === null) ? "Counting pages…"
     : name.trim().length < 2 ? "Add your name"
     : (!/^\d{10}$/.test(normalizePhone(phone)) || /^(\d)\1{9}$/.test(normalizePhone(phone))) ? "Add a valid 10-digit phone"
-    : !hub || !hub.is_active || hub.store_status === "closed" ? "Select an available print hub"
+    : !hub || !acceptsOrders(hub) ? "Select an available print hub"
     : fulfillment === "delivery" && address.trim().length < 10 ? "Add delivery address"
     : null;
   const readyToPay = !missing;
@@ -260,14 +272,16 @@ export default function HomePage() {
       }));
       const order = await createOrder({
         customerName: name.trim(), customerPhone: normalizePhone(phone),
-        hubId: effectiveHubId,
+        hubId: effectiveHubId, expectedTotalPaise: Math.round(bill.total * 100),
         fulfillmentType: fulfillment,
-        deliveryAddress: fulfillment === "delivery" ? `${address.trim()}${loc ? ` · GPS ${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}` : ""}` : null,
+        deliveryAddress: fulfillment === "delivery" ? `${address.trim().replace(/[\r\n]+/g, ", ")}${shareGps && loc ? ` · GPS ${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}` : ""}` : null,
         items: newItems,
       }, files.map((f, i) => ({ itemId: newItems[i].id, file: f.file })));
       setPayOrder(order);
     } catch (e) {
+      if (e instanceof ApiError && e.status === 409) await Promise.all([refreshShops(), loadConfiguration()]);
       setError(e instanceof Error ? e.message : "Could not place order. Try again.");
+      requestAnimationFrame(() => document.getElementById("order-error")?.scrollIntoView({ block: "center" }));
     }
     setPlacing(false);
   }
@@ -296,11 +310,17 @@ export default function HomePage() {
         </div>
       </section>
 
+      <OrderingNotice />
+      {!configReady && !configLoading && <div role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+        Prices could not be verified. Checkout is paused.{" "}
+        <button type="button" onClick={() => { setConfigLoading(true); void loadConfiguration(); }} className="font-bold underline">Retry loading shops and prices</button>
+      </div>}
+
       {/* Upload dropzone */}
       <div
         role="button" tabIndex={0}
         onClick={() => inputRef.current?.click()}
-        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inputRef.current?.click(); } }}
+        onKeyDown={e => { if (e.target !== e.currentTarget) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inputRef.current?.click(); } }}
         onDragOver={e => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={e => { e.preventDefault(); setDragOver(false); addFiles(e.dataTransfer.files); }}
@@ -326,11 +346,11 @@ export default function HomePage() {
         </div>
       </div>
 
-      {error && (
+      <div id="order-error" role="alert" className="scroll-mt-32 empty:hidden">{error && (
         <p className="flex items-center gap-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm px-3 py-2">
           <AlertCircle className="size-4 shrink-0" /> {error}
         </p>
-      )}
+      )}</div>
 
       {/* File cards */}
       <div className="space-y-3 min-w-0">
@@ -503,10 +523,11 @@ export default function HomePage() {
           ))}
         </div>
 
+        {available && <>
         {/* Location row */}
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => { setUserPickedHub(false); requestLocation(); }}
-            disabled={locStatus === "locating"}
+            disabled={locStatus === "locating" || placing}
             className="inline-flex items-center gap-1.5 rounded-full bg-[#4F46E5] text-white px-3 py-1.5 text-xs font-bold hover:bg-[#4338CA] disabled:opacity-60 transition">
             {locStatus === "locating" ? <Loader2 className="size-3.5 animate-spin" /> : <Crosshair className="size-3.5" />}
             {loc ? "Update my location" : "Use my location"}
@@ -516,7 +537,7 @@ export default function HomePage() {
               <Navigation className="size-3" /> Located · ±{Math.round(loc.accuracy)}m
             </span>
           )}
-          {loc && !userPickedHub && !locStatus.includes("locating") && (
+          {loc && !userPickedHub && hub && distOf(hub) !== null && !locStatus.includes("locating") && (
             <span className="text-[11px] text-slate-400">Nearest hub auto-selected</span>
           )}
         </div>
@@ -528,9 +549,7 @@ export default function HomePage() {
 
         <div className="space-y-2">
           <p className="text-[11px] font-bold text-slate-500">{fulfillment === "pickup" ? "Pickup hub" : "Print hub preparing your delivery"}</p>
-          {configLoading && <p className="text-xs text-slate-500">Loading current shop availability…</p>}
-          {!configReady && !configLoading && <button type="button" onClick={() => { setConfigLoading(true); void loadConfiguration(); }} className="text-sm font-bold text-indigo-600 underline">Retry loading shops and prices</button>}
-          {configReady && !hubsRanked.length && <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">No print hubs are available yet. Please check back soon.</p>}
+          {userPickedHub && (!hub || !acceptsOrders(hub)) && <p role="alert" className="text-sm text-amber-800">Your shop is no longer taking orders. Choose another location.</p>}
             {hubsRanked.map((h, idx) => {
               const d = distOf(h);
               const isNearest = d !== null && idx === 0;
@@ -543,7 +562,7 @@ export default function HomePage() {
                   <span className="block text-sm font-bold truncate">{h.name}
                     {isNearest && <span className="ml-1.5 align-middle text-[9px] font-extrabold uppercase tracking-wide bg-[#4F46E5] text-white rounded-full px-1.5 py-0.5">Nearest</span>}
                   </span>
-                  <span className="block text-[11px] text-slate-500 truncate">{h.address}{d !== null ? ` · ${formatDistance(d)} away` : ""}</span>
+                  <span className="block text-[11px] text-slate-500 break-words">{h.address}{d !== null ? ` · ${formatDistance(d)} away` : ""}</span>
                 </span>
                 <span className={`text-[10px] font-bold px-2 py-1 rounded-full shrink-0 font-mono ${
                   h.store_status === "open" ? "bg-emerald-100 text-emerald-800" : h.store_status === "busy" ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-700"}`}>
@@ -559,9 +578,12 @@ export default function HomePage() {
               placeholder="Delivery address — hostel, block, landmark…" maxLength={450}
               className="w-full rounded-xl border border-[#E2E8F0] px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
             {loc ? (
-              <p className="text-[11px] text-slate-500 inline-flex items-center gap-1"><Navigation className="size-3 text-emerald-600" /> GPS: <span className="font-mono">{loc.lat.toFixed(5)}, {loc.lng.toFixed(5)}</span> (±{Math.round(loc.accuracy)}m) — add block/landmark above</p>
+              <label className="flex items-center gap-2 text-xs text-slate-600">
+                <input type="checkbox" checked={shareGps} onChange={event => setShareGps(event.target.checked)} />
+                Share my GPS coordinates with the shop for this delivery
+              </label>
             ) : (
-              <p className="text-[11px] text-slate-400">Tap “Use my location” above to attach your GPS spot, then add block/landmark.</p>
+              <p className="text-[11px] text-slate-400">Include a block or landmark. Sharing your GPS location is optional.</p>
             )}
           </div>
         )}
@@ -579,13 +601,15 @@ export default function HomePage() {
           </div>
         </div>
 
+        </>}
+        {paused && <p className="text-xs text-slate-600">Choose pickup or delivery to compare estimates while ordering is paused.</p>}
         {rates.gstPercent > 0 && (
           <p className="flex justify-between text-sm text-slate-600"><span>GST ({rates.gstPercent}%)</span><span className="font-mono">{inr(bill.gst)}</span></p>
         )}
       </section>
 
-      {/* Bill summary (desktop) */}
-      <section className="hidden sm:block rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4">
+      {/* Bill summary */}
+      <section className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4">
         <h2 className="font-display font-extrabold text-base mb-2">Bill summary</h2>
         <dl className="text-sm space-y-1.5 text-slate-600">
           <div className="flex justify-between"><dt>Print charges</dt><dd className="font-mono">{inr(bill.subtotal - bill.bindingTotal)}</dd></div>
@@ -616,10 +640,10 @@ export default function HomePage() {
           <button type="button" disabled={!readyToPay || placing} onClick={placeOrder}
             className="group w-full rounded-2xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold py-3.5 text-base inline-flex items-center justify-center gap-2 active:scale-[0.995] transition shadow-lg shadow-indigo-200/60 disabled:shadow-none">
             {placing ? <><Loader2 className="size-5 animate-spin" /> Placing order…</>
-              : <>{readyToPay ? `Place order · ${inrShort(bill.total)}` : "Complete details"} <ArrowRight className="size-5 transition group-hover:translate-x-0.5" /></>}
+              : <>{readyToPay ? `Place order · ${inrShort(bill.total)}` : paused ? "Orders paused" : "Complete details"} <ArrowRight className="size-5 transition group-hover:translate-x-0.5" /></>}
           </button>
           {missing && files.length > 0 && <p className="text-center text-[11px] text-slate-400 mt-1">{missing}</p>}
-          {!files.length && (
+          {!files.length && !paused && (
             <p className="text-center text-[11px] text-slate-400 mt-1 inline-flex w-full justify-center items-center gap-1">
               <CheckCircle2 className="size-3" /> Add a file or try the sample PDF
             </p>

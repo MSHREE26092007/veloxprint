@@ -12,6 +12,20 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("private browser order access", () => {
+  it("clears saved passes and customer preferences without changing operator access", async () => {
+    const api = await import("../api");
+    api.setAdminSecret("test-operator");
+    const saved = { id: "id", orderNumber: "VP-12345678", token: "x".repeat(43), createdAt: "2026-12-15" };
+    localStorage.setItem("velox_order_access_v1", JSON.stringify([saved]));
+    const preferences = ["velox_name", "velox_phone", "velox_last_order", "velox_hub"];
+    preferences.forEach(key => localStorage.setItem(key, "private"));
+    expect(api.savedOrderAccess()).toHaveLength(1);
+    expect(api.clearSavedPasses()).toBe(true);
+    expect(api.savedOrderAccess()).toEqual([]);
+    expect(api.orderAccessHeaders(saved.id)).toEqual({});
+    preferences.forEach(key => expect(localStorage.getItem(key)).toBeNull());
+    expect(api.getAdminSecret()).toBe("test-operator");
+  });
   it("authenticates operator reads and keeps the terminal key out of persistent storage", async () => {
     const api = await import("../api");
     const request = vi.fn().mockResolvedValue(Response.json([])); vi.stubGlobal("fetch", request);

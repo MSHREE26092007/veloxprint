@@ -1,4 +1,6 @@
 import "server-only";
+import { checkQuote } from "./quote";
+import { acceptsOrders, isDemoHub } from "@/lib/hub-availability";
 import { randomInt, randomUUID } from "node:crypto";
 import { createServiceSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
 import { computeBill, itemTotal, type Rates } from "@/lib/pricing";
@@ -88,6 +90,12 @@ async function fetchItems(ids: string[]): Promise<ItemRow[]> {
 }
 
 export async function listHubs(includeInactive = false): Promise<PrintHub[]> {
+  const rows = await readHubs(includeInactive);
+  if (includeInactive || process.env.NODE_ENV !== "production") return rows;
+  return rows.filter(hub => !isDemoHub(hub));
+}
+
+async function readHubs(includeInactive: boolean): Promise<PrintHub[]> {
   if (mode === "local") {
     const db = (await import("./db")).default;
     const rows = db.prepare(`SELECT * FROM print_hubs ${includeInactive ? "" : "WHERE is_active=1"} ORDER BY name`).all() as PrintHub[];
@@ -189,6 +197,7 @@ export async function recoverOrderAccessDb(number: string, phone: string, pin: s
 }
 
 export interface CreateInput {
+  expectedTotalPaise?: number;
   accessTokenHash: string; customerName: string; customerPhone: string; hubId: string | null;
   fulfillmentType: Order["fulfillmentType"]; deliveryAddress: string | null;
   items: Omit<OrderItem, "orderId" | "storagePath" | "isFilePurged">[];
@@ -219,12 +228,10 @@ export async function createOrderDb(input: CreateInput): Promise<Order> {
   }
   const sb = await service();
   const hubs = await listHubs();
-  if (!hubs.some(h => h.id === input.hubId && h.store_status !== "closed")) throw new ApiError("Select an available print hub", 409);
+  if (!hubs.some(h => h.id === input.hubId && acceptsOrders(h))) throw new ApiError("Select an available print hub", 409);
   const rates = await getRatesDb();
   const bill = computeBill(normalized.items, input.fulfillmentType, rates.gstPercent > 0, rates);
-  if (!Number.isFinite(bill.total) || bill.total < 0 || bill.total > 9_999_999) {
-    throw new ApiError("The order total is outside the supported range. Split this order or contact the shop.");
-  }
+  checkQuote(bill.total, input.expectedTotalPaise);
   const id = randomUUID();
   const paths = new Map<string, string>();
   let committed = false;
@@ -402,9 +409,10 @@ export async function checkBackendHealthDb(): Promise<{ ok: boolean; problems: s
       }
     }
     await getRatesDb();
-    const hubs = await listHubs();
-    if (!hubs.some(h => h.store_status !== "closed")) problems.push("Configure at least one active, open print hub.");
-    if (process.env.NODE_ENV === "production" && hubs.some(h => ["Campus Gate Hub", "Central Library Kiosk", "Market Square Express"].includes(h.name))) {
+    const hubs = await readHubs(false);
+    const production = process.env.NODE_ENV === "production";
+    if (!hubs.some(h => acceptsOrders(h) && (!production || !isDemoHub(h)))) problems.push("Configure at least one active, open print hub.");
+    if (production && hubs.some(isDemoHub)) {
       problems.push("Replace the sample print hubs with your real shop details.");
     }
   } catch { problems.push("The configured database or storage is unavailable. Check credentials and migrations."); }

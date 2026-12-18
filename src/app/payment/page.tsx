@@ -14,7 +14,7 @@ export default function PaymentPage() {
       <header>
         <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-widest text-indigo-600"><QrCode className="size-4" /> Payments</p>
         <h1 className="mt-2 font-display text-3xl font-extrabold tracking-tight">Pay by UPI</h1>
-        <p className="mt-2 text-sm leading-relaxed text-slate-600">Use the QR or open a UPI app. If you have a print order, open its pass to see the exact bill before paying.</p>
+        <p className="mt-2 text-sm leading-relaxed text-slate-600">For an existing order, open your pickup pass to check the exact bill. Only pay an agreed amount once.</p>
       </header>
       <PaymentPageClient />
       <div className="grid gap-2 sm:grid-cols-2">

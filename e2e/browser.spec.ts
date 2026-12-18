@@ -89,7 +89,7 @@ test("customer uploads, saves a private pass, and shop completes the order", asy
   await expect(confirm).toBeDisabled();
   await payment.getByLabel("Payment received in full").check();
   await expect(confirm).toBeDisabled();
-  await payment.getByLabel("Payment reference", { exact: true }).fill("E2E-UPI-RECEIPT");
+  await payment.getByLabel("Payment reference", { exact: true }).fill("E2E-UPI-" + order.orderNumber);
   // Changing the reference requires the operator to acknowledge the checked receipt again.
   await expect(payment.getByLabel("Payment received in full")).not.toBeChecked();
   await expect(confirm).toBeDisabled();
@@ -120,6 +120,9 @@ test("customer uploads, saves a private pass, and shop completes the order", asy
 });
 
 test("customer payment page displays the configured QR and UPI without confirming an order", async ({ page, context }) => {
+  await page.route("**/api/hubs", route => route.fulfill({ json: [
+    { id: "qa", name: "Test shop", address: "Test location", is_active: true, store_status: "open", avg_wait_mins: 10 },
+  ] }));
   const upiId = "qa-print@upi";
   const payee = "QA Print Counter";
   const qrPath = "/payments/e2e-merchant-qr.png";
@@ -225,4 +228,64 @@ test("payment status waits for configuration and uses Razorpay reconciliation", 
   } finally {
     configGate.resolve();
   }
+});
+
+test("paused shops allow estimates, protect contact fields and hide direct payments", async ({ page }) => {
+  let open = false;
+  const writes: string[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST") writes.push(request.url());
+  });
+  await page.route("**/api/hubs", route => route.fulfill({ json: [
+    { id: "shop", name: "Shop", address: "Shop address", is_active: true, store_status: open ? "busy" : "closed", avg_wait_mins: 15 },
+  ] }));
+  await page.route("**/api/payments/config", route => route.fulfill({ json: {
+    provider: "manual", upiId: "qa-print@upi", upiPayeeName: "QA Print", counterAvailable: true,
+  } }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "New orders are paused" })).toBeVisible();
+  await expect(page.getByPlaceholder("Aarav Sharma")).toHaveCount(0);
+  await page.getByRole("button", { name: "Try with Sample 14-Page PDF", exact: true }).click();
+  await expect(page.getByText(/14 Total Pages/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Orders paused", exact: true }).last()).toBeDisabled();
+  open = true;
+  await page.getByRole("button", { name: "Check availability" }).click();
+  await expect(page.getByPlaceholder("Aarav Sharma")).toBeVisible();
+  await expect(page.getByText(/14 Total Pages/)).toBeVisible();
+  open = false;
+  await page.goto("/payment");
+  await expect(page.getByRole("heading", { name: "New orders are paused" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open UPI app" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Open an existing pass" })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test("operators can save a first shop privately, then make it available", async ({ page }) => {
+  const shop = { id: "qa", name: "QA Print", address: "Test Campus Road", is_active: false, store_status: "open", avg_wait_mins: 10 };
+  let saved = false;
+  await page.route("**/api/hubs**", async route => {
+    if (route.request().method() === "PUT") {
+      Object.assign(shop, route.request().postDataJSON());
+      saved = true;
+      return route.fulfill({ json: shop });
+    }
+    return route.fulfill({ json: saved ? [shop] : [] });
+  });
+  await page.route("**/api/healthz", route => route.fulfill({ status: shop.is_active ? 200 : 503, json: {
+    productionReady: shop.is_active, paymentsMode: "manual", payments: { upiId: "test@upi" },
+    problems: shop.is_active ? [] : ["Configure at least one active, open print hub."],
+  } }));
+  await page.goto("/admin/queue");
+  await page.getByLabel("Shop access key").fill(ADMIN["x-velox-admin"]);
+  await page.getByRole("button", { name: "Unlock terminal" }).click();
+  await page.getByRole("button", { name: "Set up first shop" }).click();
+  await page.getByLabel("Shop name").fill(shop.name);
+  await page.getByLabel("Full address").fill(shop.address);
+  await expect(page.getByLabel("Active and visible to customers")).not.toBeChecked();
+  await page.getByRole("button", { name: "Save hub" }).click();
+  await page.getByRole("button", { name: "Edit QA Print" }).click();
+  await page.getByLabel("Active and visible to customers").check();
+  await page.getByRole("button", { name: "Save hub" }).click();
+  await expect(page.getByText("1 shop accepting orders")).toBeVisible();
+  await expect(page.getByText(/Setup checks passed/)).toBeVisible();
 });

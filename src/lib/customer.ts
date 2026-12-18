@@ -47,10 +47,10 @@ export function orderShareText(order: {
   deliveryAddress?: string | null; fulfillmentType?: string;
 }): string {
   const where = order.fulfillmentType === "delivery"
-    ? `delivery to ${order.deliveryAddress ?? "address shared at order"}`
+    ? "delivery"
     : `pickup at ${order.hubName ?? "hub"}`;
   const amt = `₹${order.totalAmount.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
-  return `VeloxPrint order ${order.orderNumber} (${amt}) — ${where}. Please confirm it's printing.`;
+  return `VeloxPrint order ${order.orderNumber} (${amt}) — ${where}.`;
 }
 
 /** Accept current eight-digit numbers and the original four-digit order numbers. */

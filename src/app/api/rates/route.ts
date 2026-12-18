@@ -1,14 +1,15 @@
 import { connection, NextRequest } from "next/server";
-import { getRatesDb, saveRatesDb } from "@/lib/server/repository";
+import { mode, getRatesDb, saveRatesDb } from "@/lib/server/repository";
 import { isOperatorAuthorized } from "@/lib/server/guard";
 import { ApiError, apiError, json, readJson } from "@/lib/server/http";
-import type { Rates } from "@/lib/pricing";
+import { DEFAULT_RATES, type Rates } from "@/lib/pricing";
 
 const FIELDS: (keyof Rates)[] = ["bwSingle", "bwDouble", "colorSingle", "colorDouble", "a3Multiplier",
   "glossyPerPage", "bindingSpiral", "bindingSoft", "laminationPerSheet", "deliveryFee", "gstPercent"];
 
 export async function GET() {
   await connection();
+  if (process.env.VERCEL_ENV === "preview" && mode === "local") return json(DEFAULT_RATES);
   try { return json(await getRatesDb()); } catch (error) { return apiError(error); }
 }
 

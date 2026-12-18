@@ -80,6 +80,12 @@ beforeEach(() => {
 });
 
 describe("order creation under ambiguous Supabase responses", () => {
+  it("rejects stale quotes before calling the order transaction", async () => {
+    await expect(createOrderDb({ ...input(), expectedTotalPaise: 200 })).rejects.toMatchObject({ status: 409 });
+    expect(state.order).toBeNull();
+    expect(state.remove).not.toHaveBeenCalled();
+  });
+
   it("recovers the committed order and its pickup pass after a lost transaction response", async () => {
     state.mode = "transport-error";
     const order = await createOrderDb(input());

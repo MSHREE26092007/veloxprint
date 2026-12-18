@@ -51,6 +51,13 @@ describe("durable order storage", () => {
     expect((await repo.localFileBytes(order.items[0].id))?.bytes.toString()).toBe("server-validated-test-document");
   });
 
+  it("rejects changed prices without keeping the order or its documents", async () => {
+    const before = fs.readdirSync(path.join(directory, "uploads"));
+    await expect(repo.createOrderDb({ ...input(), expectedTotalPaise: 399 })).rejects.toMatchObject({ status: 409 });
+    expect(fs.readdirSync(path.join(directory, "uploads"))).toEqual(before);
+    expect((await repo.createOrderDb({ ...input(), expectedTotalPaise: 400 })).totalAmount).toBe(4);
+  });
+
   it("rolls back incomplete orders and removes their uploaded files", async () => {
     const before = fs.readdirSync(path.join(directory, "uploads"));
     const broken = input(); broken.hubId = "nonexistent-hub";

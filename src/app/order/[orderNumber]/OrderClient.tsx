@@ -10,7 +10,7 @@ import {
 import Link from "next/link";
 import Image from "next/image";
 import { ApiError, fetchOrder, recoverOrderAccess } from "@/lib/api";
-import { orderShareText, whatsappNumber } from "@/lib/customer";
+import { orderShareText, whatsappUrl } from "@/lib/customer";
 import { UpiPaymentModal } from "@/components/UpiPaymentModal";
 import { inr, inrShort, BINDING_LABELS, PAPER_LABELS } from "@/lib/pricing";
 import type { Order } from "@/types/print";
@@ -184,7 +184,7 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
                   : "Show this code (or QR) at the counter. The shop enters it on the site to hand over your prints — never share it with strangers."}
               </p>
               <div className="mt-3 flex flex-wrap justify-center sm:justify-start gap-2">
-                <a href={`https://wa.me/${whatsappNumber(order.customerPhone)}?text=${encodeURIComponent(orderShareText({ ...order, pickupPin: order.pickupPin || undefined }))}`}
+                <a href={whatsappUrl(null, orderShareText(order))}
                   target="_blank" rel="noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] hover:bg-emerald-600 text-white px-3.5 py-2 text-xs font-bold transition">
                   <MessageCircle className="size-3.5" /> Share order details

@@ -1,53 +1,19 @@
 "use client";
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { ChevronDown, MapPin, Check, Printer, Ticket, Wallet, LifeBuoy } from "lucide-react";
-import { fetchHubs, savedOrderAccess, type Hub } from "@/lib/api";
-
-/* One shared public poll for hub availability and this device's saved pass. */
-const initialHeader: { hubs: Hub[]; activeOrder: string | null; selectedHubId: string | null } = { hubs: [], activeOrder: null, selectedHubId: null };
-let cache = initialHeader;
-const listeners = new Set<() => void>();
-let timer: ReturnType<typeof setInterval> | null = null;
-let refreshing = false;
-
-async function refresh() {
-  if (refreshing) return;
-  refreshing = true;
-  try {
-    const hubs = await fetchHubs();
-    let selectedHubId: string | null = null;
-    try { selectedHubId = localStorage.getItem("velox_hub"); } catch { /* Optional preference. */ }
-    cache = { hubs, activeOrder: savedOrderAccess()[0]?.orderNumber ?? null, selectedHubId };
-    listeners.forEach(listener => listener());
-  } catch { /* The builder displays actionable availability errors. */ }
-  finally { refreshing = false; }
-}
-
-function subscribeHeader(listener: () => void) {
-  listeners.add(listener);
-  if (!timer) {
-    void refresh(); timer = setInterval(refresh, 5000);
-    window.addEventListener("velox-orders-changed", refresh);
-  }
-  return () => {
-    listeners.delete(listener);
-    if (!listeners.size && timer) { clearInterval(timer); timer = null; window.removeEventListener("velox-orders-changed", refresh); }
-  };
-}
-function useHeaderData() {
-  return useSyncExternalStore(subscribeHeader, () => cache, () => initialHeader);
-}
+import { acceptsOrders } from "@/lib/hub-availability";
+import { useShopStatus } from "@/lib/useShopStatus";
 
 /** Hub status pill with switcher dropdown. */
 export function HubPill() {
-  const { hubs, selectedHubId } = useHeaderData();
+  const { hubs, selectedHubId, state } = useShopStatus();
   const [open, setOpen] = useState(false);
   const [hubId, setHubId] = useState<string | null>(null);
 
-  const shown = hubs.find(h => h.id === (hubId ?? selectedHubId)) ?? hubs.find(h => h.store_status === "open") ?? hubs[0] ?? null;
+  const shown = hubs.find(h => h.id === (hubId ?? selectedHubId) && acceptsOrders(h)) ?? hubs.find(acceptsOrders) ?? null;
   const dot = !shown ? "bg-slate-400" : shown.store_status === "open" ? "bg-emerald-500" : shown.store_status === "busy" ? "bg-amber-500" : "bg-red-500";
 
   return (
@@ -59,7 +25,7 @@ export function HubPill() {
           {shown?.store_status === "open" && <span className={`absolute size-2 rounded-full dot-ping ${dot}`} />}
         </span>
         <span className="truncate">
-          {shown ? <>{shown.name} <span className="text-slate-400">•</span> ~{shown.avg_wait_mins} min</> : "Print hub"}
+          {shown ? <>{shown.name} <span className="text-slate-400">•</span> ~{shown.avg_wait_mins} min</> : state === "ready" ? "Orders paused" : "Print hub"}
         </span>
         <ChevronDown className={`size-3.5 text-slate-400 transition shrink-0 ${open ? "rotate-180" : ""}`} />
       </button>
@@ -87,7 +53,7 @@ export function HubPill() {
                   </button>
                 </li>
               ))}
-              {!hubs.length && <li className="px-3 py-2 text-xs text-slate-500">No print hubs are available yet.</li>}
+              {!hubs.length && <li className="px-3 py-2 text-xs text-slate-500">{state === "error" ? "Could not check shops." : state === "loading" ? "Checking shops…" : "No shops are taking orders."}</li>}
             </motion.ul>
           </>
         )}
@@ -99,7 +65,7 @@ export function HubPill() {
 /** Public customer navigation. Operator tools live on the separate admin site. */
 export function ViewTabs() {
   const pathname = usePathname();
-  const { activeOrder } = useHeaderData();
+  const { activeOrder } = useShopStatus();
   const onOrder = pathname.startsWith("/order/");
   const tabs = [
     { href: "/", label: "Order Print", short: "Print", icon: Printer, active: pathname === "/" },

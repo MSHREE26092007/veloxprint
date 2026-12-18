@@ -16,7 +16,7 @@ npm run dev
 
 Open http://localhost:3000. The setup command creates a private operator key in the ignored .env.local file. Open /admin/queue directly to unlock **VeloxPrint Admin** with that key; the customer navigation does not link to administration. Keep the key private.
 
-Local development uses SQLite at data/xerox.db and files in data/uploads. Example shops are seeded only for development. Real production shop details can be entered under **Shop Queue → Rate card → Shop details & locations**.
+Local development uses SQLite at data/xerox.db and files in data/uploads. Example shops are seeded only for development. Use **Set up first shop** in the unlocked admin queue to enter a real shop name and pickup address. New shops start as private drafts. When ready, review rates and enable **Active and visible to customers** with status **Open** or **Busy**. Use **Check setup** to refresh the database, storage and payment checks.
 
 There are no fake customer payment confirmations. The default payment mode accepts counter payments; only the unlocked operator terminal can confirm receipt. Set a real merchant VPA to additionally display manual UPI instructions.
 
@@ -27,12 +27,12 @@ There are no fake customer payment confirmations. The default payment mode accep
 - Images must be **8 megapixels or smaller**. Server inspection also enforces a shared 32 MiB decoded-work budget, limited PDF structural streams, and parser depth/work limits. Very complex files may need splitting or re-exporting. Animated PNGs and uncommon structural PDF compression are rejected with a useful error; inspection does not rasterize PDF page or image content.
 - The server reads the actual file, counts PDF pages, validates page ranges and print options, and recomputes every charge. Client-provided page counts and prices are ignored.
 - Choose B&W/colour, single/double sided, paper, orientation, copies, page selections and finishing.
-- Pickup and delivery both require an active shop that is not closed. Delivery captures the address; the shop arranges delivery.
+- Pickup and delivery both require an active shop that is not closed. The shop arranges delivery using the supplied address. Customers can separately opt in to sharing GPS coordinates.
 - Location permission is optional. HTTPS or localhost is required for browser location, and manual shop selection remains available.
 - Save a private pass with order number, QR code and four-digit PIN. Recent orders are available on the same device.
 - Recover a pass on another device using **order number + phone number + PIN**. Recovery rotates the access credential, so older saved sessions must recover again.
 - The customer sees pending, paid, printing, ready and collected status, with periodic updates.
-- Share an order summary through WhatsApp without disclosing the pickup PIN. Support links appear only when a real shop number is configured.
+- Share an order summary through the WhatsApp recipient picker without disclosing the PIN, address or GPS coordinates. Clear saved passes and contact details on the tracking page after using a shared computer. Support links appear only when a real shop number is configured.
 
 Keep the pickup PIN private. It is both a recovery credential and a handover code. A phone number alone does not reveal orders.
 
@@ -70,11 +70,11 @@ NEXT_PUBLIC_UPI_PAYEE_NAME=
 NEXT_PUBLIC_UPI_QR_IMAGE=
 ~~~
 
-A blank UPI ID hides direct UPI options. With real recipient details configured, customers can visit **/payment** before creating an order to view the QR, copy the UPI ID or open a UPI app. That page has no order bill and leaves the amount for the payer to enter after agreeing it with the shop. The payment dialog on an order pass shows its exact server-calculated bill and includes that amount and order number in the app link.
+A blank UPI ID hides direct UPI options. While a real shop is accepting orders and recipient details are configured, customers can visit **/payment** before creating an order to view the QR, copy the UPI ID or open a UPI app. That page has no order bill and leaves the amount for the payer to enter after agreeing it with the shop. The payment dialog on an order pass shows its exact server-calculated bill and includes that amount and order number in the app link.
 
 The supplied image is stored unchanged at public/payments/shree-m-upi.png. To display it, set NEXT_PUBLIC_UPI_ID=shreem4495@nyes, NEXT_PUBLIC_UPI_PAYEE_NAME=SHREE M and NEXT_PUBLIC_UPI_QR_IMAGE=/payments/shree-m-upi.png. Its QR contains that recipient and no fixed amount, so customers scanning it must enter the displayed bill themselves. If these recipient details change, the app stops displaying this fixed-recipient image. Other optional QR images must be PNG, JPEG or WebP files directly under public/payments, with a matching /payments/ filename in the setting. Leaving the image setting blank generates a QR from the configured recipient and, for an order, its amount.
 
-The shop must independently check the bank/UPI transaction before confirming payment in the unlocked operator terminal. Scanning the QR, opening an app or copying the UPI ID never marks an order paid. Direct UPI instructions appear only in manual mode; Razorpay mode uses the methods enabled for the merchant's Checkout account. Counter payment remains available in either mode.
+The shop must independently check the bank/UPI transaction before confirming payment in the unlocked operator terminal. Enter the unique bank reference for each transfer. The operator API rejects duplicate transfer IDs across orders, ignoring case, spaces and hyphens. Cash receipts are scoped to one order. Scanning the QR, opening an app or copying the UPI ID never marks an order paid. Direct UPI instructions appear only in manual mode; Razorpay mode uses the methods enabled for the merchant's Checkout account. Counter payment remains available in either mode.
 
 ### Verified Razorpay Checkout
 
@@ -208,7 +208,11 @@ New production databases do not seed demo shops. Create the real hub in the unlo
 
 SQLite is suitable only for a single shared persistent filesystem. Use Supabase for serverless or multi-instance deployment.
 
+When ordering is paused, customers can calculate estimates and open an existing pass. Standalone UPI instructions are hidden. A Vercel preview without a database uses the default rate card for estimates only. It cannot accept orders. Use an isolated database for full preview testing.
+
 ## Pricing rules
+
+The storefront sends the displayed total in paise. If the server calculates a different amount it rejects the order and asks the customer to review the bill again. Prices always come from the server.
 
 Print rates are per selected document page, multiplied by copies. Duplex selects the configured duplex rate. Spiral and soft binding are charged **per copy**; lamination is charged per selected page and copy.
 

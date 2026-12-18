@@ -11,6 +11,8 @@ import {
   downloadFile, purgeOrder, getAdminSecret, setAdminSecret, saveHub, ApiError, type Hub,
 } from "@/lib/api";
 import { DEFAULT_RATES, inr, inrShort, BINDING_LABELS, PAPER_LABELS, type Rates } from "@/lib/pricing";
+import { ShopReadiness } from "@/components/admin/ShopReadiness";
+import { isDemoHub } from "@/lib/hub-availability";
 import { HandoverModal } from "@/components/HandoverModal";
 import { PaymentConfirmationModal } from "@/components/admin/PaymentConfirmationModal";
 import { OrderDetailsModal, orderStage } from "@/components/admin/OrderDetailsModal";
@@ -282,6 +284,8 @@ export default function AdminQueuePage() {
         </div>
       </div>
 
+      <ShopReadiness key={JSON.stringify(hubs)} hubs={hubs} edit={setHubEditor} />
+
       <div className="flex flex-wrap gap-x-5 gap-y-2 rounded-2xl border border-indigo-100 bg-indigo-50/70 px-4 py-3 text-xs font-semibold text-indigo-800">
         <span className="inline-flex items-center gap-1.5"><Wallet className="size-3.5" /> 1. Confirm payment</span>
         <span className="inline-flex items-center gap-1.5"><Printer className="size-3.5" /> 2. Approve to print</span>
@@ -351,7 +355,7 @@ export default function AdminQueuePage() {
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5 inline-flex items-center gap-1"><Store className="size-3" /> Hub status — tap to cycle</p>
                 <div className="flex flex-wrap gap-1.5">
                   {hubs.map(h => (
-                    <button key={h.id} disabled={!h.is_active} onClick={() => cycleHubStatus(h)}
+                    <button key={h.id} disabled={!h.is_active || (isDemoHub(h) && process.env.NODE_ENV === "production")} onClick={() => cycleHubStatus(h)}
                       className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold border transition ${
                         h.store_status === "open" ? "bg-emerald-50 border-emerald-300 text-emerald-800"
                         : h.store_status === "busy" ? "bg-amber-50 border-amber-300 text-amber-800"
@@ -365,7 +369,7 @@ export default function AdminQueuePage() {
               <div className="border-t border-slate-100 pt-3 space-y-2">
                 <h3 className="text-sm font-bold">Shop details & locations</h3>
                 <p className="text-xs text-slate-500">Set the real shop address and coordinates shown to customers. Inactive hubs cannot accept new orders.</p>
-                {hubs.map(hub => <div key={hub.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-2.5"><div className="min-w-0"><p className="text-xs font-bold truncate">{hub.name}</p><p className="text-[11px] text-slate-500 truncate">{hub.address}</p></div><button type="button" onClick={() => setHubEditor(hub)} className="inline-flex gap-1 text-xs font-bold text-indigo-600"><Pencil className="size-3.5" /> Edit</button></div>)}
+                {hubs.map(hub => <div key={hub.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-2.5"><div className="min-w-0"><p className="text-xs font-bold truncate">{hub.name}{isDemoHub(hub) && " · Example"}</p><p className="text-[11px] text-slate-500 truncate">{hub.address}</p></div><button type="button" onClick={() => setHubEditor(hub)} className="inline-flex gap-1 text-xs font-bold text-indigo-600"><Pencil className="size-3.5" /> Edit</button></div>)}
                 <button type="button" onClick={() => setHubEditor("new")} className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 px-3 py-2 text-xs font-bold text-indigo-600"><Plus className="size-3.5" /> Add print hub</button>
               </div>
             </div>
@@ -515,7 +519,7 @@ function HubEditor({ hub, onClose, onSaved }: { hub: Hub | null; onClose: () => 
   const [latitude, setLatitude] = useState(hub?.latitude?.toString() ?? "");
   const [longitude, setLongitude] = useState(hub?.longitude?.toString() ?? "");
   const [wait, setWait] = useState(hub?.avg_wait_mins ?? 10);
-  const [active, setActive] = useState(hub?.is_active ?? true);
+  const [active, setActive] = useState(hub?.is_active ?? false);
   const [status, setStatus] = useState<Hub["store_status"]>(hub?.store_status ?? "open");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -548,6 +552,9 @@ function HubEditor({ hub, onClose, onSaved }: { hub: Hub | null; onClose: () => 
           <label className="text-xs font-bold text-slate-600">Status<select value={status} onChange={event => setStatus(event.target.value as Hub["store_status"])} className={fieldClass}><option value="open">Open</option><option value="busy">Busy</option><option value="closed">Closed</option></select></label>
         </div>
         <label className="flex items-center gap-2 text-sm font-bold"><input type="checkbox" checked={active} onChange={event => setActive(event.target.checked)} className="size-4 accent-indigo-600" /> Active and visible to customers</label>
+        <p className="text-xs text-slate-600">{!active ? "Private draft. Customers cannot see or order from this location." : status === "closed"
+          ? "This location will be visible but closed to new orders."
+          : "Saving publishes this address and allows customers to place orders immediately."}</p>
         {error && <p role="alert" className="text-xs font-bold text-red-700">{error}</p>}
         <button disabled={saving} className="w-full rounded-xl bg-indigo-600 text-white px-4 py-3 font-bold disabled:opacity-50">{saving ? "Saving…" : "Save hub"}</button>
       </form>

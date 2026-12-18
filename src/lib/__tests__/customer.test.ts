@@ -26,6 +26,12 @@ describe("whatsappNumber / whatsappUrl", () => {
 });
 
 describe("orderShareText", () => {
+  it("omits addresses and GPS from shared delivery details", () => {
+    const t = orderShareText({ orderNumber: "VP-1234", totalAmount: 123, fulfillmentType: "delivery",
+      deliveryAddress: "Room 24 · GPS 12.3434, 78.6321" });
+    expect(t).toContain("delivery");
+    expect(t).not.toMatch(/Room|GPS|12.3434/);
+  });
   it("shares order details without exposing the handover PIN", () => {
     const t = orderShareText({ orderNumber: "VP-1234", pickupPin: "4829", totalAmount: 56, hubName: "Campus Gate Hub", fulfillmentType: "pickup" });
     expect(t).toContain("VP-1234");
