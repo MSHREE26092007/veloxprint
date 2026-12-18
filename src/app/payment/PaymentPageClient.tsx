@@ -2,11 +2,15 @@
 
 import { useEffect, useState } from "react";
 import { Loader2, RefreshCw, Store } from "lucide-react";
+import { OrderingNotice } from "@/components/OrderingNotice";
+import { useShopStatus } from "@/lib/useShopStatus";
+import { acceptsOrders } from "@/lib/hub-availability";
 import { ManualUpiPayment } from "@/components/ManualUpiPayment";
 import { fetchPaymentConfig } from "@/lib/payments";
 import type { PaymentConfig } from "@/types/payments";
 
 export default function PaymentPageClient() {
+  const { hubs, state } = useShopStatus();
   const [config, setConfig] = useState<PaymentConfig | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -18,6 +22,7 @@ export default function PaymentPageClient() {
     return () => { active = false; };
   }, [attempt]);
 
+  if (state !== "ready" || !hubs.some(acceptsOrders)) return <OrderingNotice payment />;
   return (
     <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
       {!config && !error && <p role="status" className="flex items-center justify-center gap-2 py-12 text-sm text-slate-600">

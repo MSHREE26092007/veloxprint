@@ -86,3 +86,11 @@ test("rejects missing documents, bad prices, and closed shops", async ({ request
   } });
   expect(closed.status(), await closed.text()).toBe(409);
 });
+
+test("production mode blocks public demo shops and malformed status changes", async ({ request }) => {
+  const data = { name: "Campus Gate Hub", address: "Main Campus Gate, College Road", avg_wait_mins: 10,
+    is_active: true, store_status: "open" };
+  expect((await request.put("/api/hubs", { headers: ADMIN, data })).status()).toBe(400);
+  expect((await request.put("/api/hubs", { headers: ADMIN, data: { ...data, name: "Renamed" } })).status()).toBe(400);
+  expect((await request.patch("/api/hubs", { headers: ADMIN, data: { id: "hub-1", store_status: ["open"] } })).status()).toBe(400);
+});

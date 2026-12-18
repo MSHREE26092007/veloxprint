@@ -73,7 +73,7 @@ export function orderAccessHeaders(idOrNumber: string): Record<string, string> {
 }
 export const orderHeaders = orderAccessHeaders;
 
-export const fetchHubs = (all = false) => fetch(`/api/hubs${all ? "?all=1" : ""}`, { cache: "no-store", headers: all ? adminHeaders() : {} }).then(r => j<Hub[]>(r));
+export const fetchHubs = (all = false) => fetch(`/api/hubs${all ? "?all=1" : ""}`, { cache: "no-store", signal: AbortSignal.timeout(12000), headers: all ? adminHeaders() : {} }).then(r => j<Hub[]>(r));
 export const fetchRates = () => fetch("/api/rates", { cache: "no-store" }).then(r => j<Rates>(r));
 export const saveRates = (rates: Rates) =>
   fetch("/api/rates", { method: "PUT", headers: { "Content-Type": "application/json", ...adminHeaders() }, body: JSON.stringify(rates) }).then(r => j<Rates>(r));
@@ -120,6 +120,7 @@ export async function recoverOrderAccess(orderNumber: string, phone: string, pin
 }
 
 export interface CreateOrderPayload {
+  expectedTotalPaise: number;
   customerName: string; customerPhone: string; hubId: string | null;
   fulfillmentType: "pickup" | "delivery"; deliveryAddress: string | null;
   items: Order["items"];

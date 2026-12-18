@@ -95,13 +95,18 @@ export async function validateOrderForm(form: FormData): Promise<Omit<CreateInpu
   try { meta = record(JSON.parse(raw)); }
   catch { throw new ApiError("Order metadata must be valid JSON."); }
 
+  const expectedTotalPaise = meta.expectedTotalPaise;
+  if (expectedTotalPaise !== undefined && (typeof expectedTotalPaise !== "number" ||
+    !Number.isSafeInteger(expectedTotalPaise) || expectedTotalPaise < 0)) {
+    throw new ApiError("Invalid order estimate. Refresh prices and try again.");
+  }
   const customerName = text(meta.customerName, "Customer name", 100);
   const customerPhone = normalizePhone(text(meta.customerPhone, "Phone number", 24));
   if (!/^\d{10}$/.test(customerPhone) || /^(\d)\1{9}$/.test(customerPhone))
     throw new ApiError("Enter a valid 10-digit phone number.");
   const fulfillmentType = choice(meta.fulfillmentType, ["pickup", "delivery"] as const, "Collection method");
   const hubId = text(meta.hubId, "Printing shop", 100);
-  const deliveryAddress = fulfillmentType === "delivery" ? text(meta.deliveryAddress, "Delivery address", 500, 10) : null;
+  const deliveryAddress = fulfillmentType === "delivery" ? text(typeof meta.deliveryAddress === "string" ? meta.deliveryAddress.replace(/[\r\n]+/g, ", ") : meta.deliveryAddress, "Delivery address", 500, 10) : null;
   if (!Array.isArray(meta.items) || !meta.items.length || meta.items.length > MAX_FILES)
     throw new ApiError("Choose between 1 and 20 documents.");
 
@@ -149,5 +154,5 @@ export async function validateOrderForm(form: FormData): Promise<Omit<CreateInpu
     if (key !== "meta" && (!key.startsWith("file_") || !expected.has(key.slice(5))))
       throw new ApiError("The upload contains an unexpected file.");
   }
-  return { customerName, customerPhone, hubId, fulfillmentType, deliveryAddress, items, files };
+  return { customerName, customerPhone, hubId, fulfillmentType, deliveryAddress, items, files, expectedTotalPaise };
 }

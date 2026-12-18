@@ -1,9 +1,11 @@
 import "server-only";
+import { checkQuote } from "./quote";
+import { acceptsOrders, isDemoHub } from "@/lib/hub-availability";
 import db, { UPLOADS_DIR } from "./db";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import type { Order, OrderItem } from "@/types/print";
+import type { Order, OrderItem, PrintHub } from "@/types/print";
 import { computeBill, itemTotal, type Rates } from "@/lib/pricing";
 import { normalizePhone, phoneLookupVariants } from "@/lib/customer";
 import { judgeOtp, nextLock, type OtpVerdict } from "@/lib/otp";
@@ -110,6 +112,7 @@ export function saveRates(r: Rates) {
 }
 
 export interface CreateOrderInput {
+  expectedTotalPaise?: number;
   orderNumber: string; pickupPin: string; accessTokenHash: string;
   customerName: string; customerPhone: string; hubId: string | null;
   fulfillmentType: Order["fulfillmentType"]; deliveryAddress: string | null;
@@ -130,13 +133,11 @@ export function createOrder(input: CreateOrderInput): Order {
       savedPaths.set(file.itemId, rel);
     }
     db.transaction(() => {
-      const hub = db.prepare("SELECT is_active,store_status FROM print_hubs WHERE id=?").get(input.hubId) as { is_active: number; store_status: string } | undefined;
-      if (!hub?.is_active || hub.store_status === "closed") throw new ApiError("Select an available print hub", 409);
+      const hub = db.prepare("SELECT name,address,is_active,store_status FROM print_hubs WHERE id=?").get(input.hubId) as PrintHub | undefined;
+      if (!hub || !acceptsOrders(hub) || (process.env.NODE_ENV === "production" && isDemoHub(hub))) throw new ApiError("Select an available print hub", 409);
       const rates = getRates();
       const bill = computeBill(input.items, input.fulfillmentType, rates.gstPercent > 0, rates);
-      if (!Number.isFinite(bill.total) || bill.total < 0 || bill.total > 9_999_999) {
-        throw new ApiError("The order total is outside the supported range. Split this order or contact the shop.");
-      }
+      checkQuote(bill.total, input.expectedTotalPaise);
       db.prepare(`INSERT INTO orders (id,order_number,pickup_pin,access_token_hash,customer_name,customer_phone,hub_id,
         fulfillment_type,delivery_address,total_amount,payment_status,order_status)
         VALUES (?,?,?,?,?,?,?,?,?,?,'pending','queued')`)
