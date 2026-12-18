@@ -48,6 +48,17 @@ export function savedOrderAccess(): SavedOrderAccess[] {
   } catch { /* Fall back to memory if storage is unavailable. */ }
   return accessMemory;
 }
+/** Remove this origin's saved customer data only. Server-side orders and operator access are untouched. */
+export function clearSavedPasses(): boolean {
+  accessMemory = [];
+  let cleared = true;
+  for (const key of [ACCESS_KEY, "velox_last_order", "velox_name", "velox_phone", "velox_hub"]) {
+    try { localStorage.removeItem(key); } catch { cleared = false; }
+  }
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("velox-orders-changed"));
+  return cleared;
+}
+
 export function rememberOrderAccess(order: Order & { accessToken?: string }): void {
   if (!order.accessToken) return;
   accessMemory = [
@@ -135,7 +146,7 @@ export async function createOrder(payload: CreateOrderPayload, files: { itemId: 
 }
 
 /** Only an authenticated operator can confirm a payment received at the counter. */
-export const markPaid = (orderId: string, paymentRef?: string) =>
+export const markPaid = (orderId: string, paymentRef: string) =>
   fetch("/api/orders/verify-upi", {
     method: "POST", headers: { "Content-Type": "application/json", ...adminHeaders() },
     body: JSON.stringify({ orderId, paymentRef }),

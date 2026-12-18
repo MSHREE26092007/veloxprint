@@ -19,13 +19,13 @@ let pending: Promise<void> | null = null;
 async function load() {
   let selectedHubId: string | null = null;
   try { selectedHubId = localStorage.getItem("velox_hub"); } catch { /* Optional preference. */ }
-  const activeOrder = savedOrderAccess()[0]?.orderNumber ?? null;
+  const latestPass = () => savedOrderAccess()[0]?.orderNumber ?? null;
   try {
     const hubs = await fetchHubs();
-    cache = { state: "ready", hubs, activeOrder, selectedHubId };
+    cache = { state: "ready", hubs, activeOrder: latestPass(), selectedHubId };
   } catch {
     // Never leave an old checkout or standalone payment option enabled after a failed refresh.
-    cache = { state: "error", hubs: [], activeOrder, selectedHubId };
+    cache = { state: "error", hubs: [], activeOrder: latestPass(), selectedHubId };
   }
   listeners.forEach(listener => listener());
 }

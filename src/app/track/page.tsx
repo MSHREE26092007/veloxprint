@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Search, Ticket, Loader2, AlertCircle, ArrowRight, KeyRound, MessageCircle } from "lucide-react";
-import { fetchMyOrders, recoverOrderAccess } from "@/lib/api";
+import { clearSavedPasses, fetchMyOrders, recoverOrderAccess } from "@/lib/api";
 import { normalizeOrderNumber, shopWhatsappUrl } from "@/lib/customer";
 import { inr } from "@/lib/pricing";
 import type { Order } from "@/types/print";
@@ -25,6 +25,7 @@ export default function TrackPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [forget, setForget] = useState<"idle" | "confirm" | "cleared" | "failed">("idle");
   const shopLink = shopWhatsappUrl("Hi VeloxPrint, I need help finding my order.");
 
   useEffect(() => {
@@ -71,6 +72,23 @@ export default function TrackPage() {
               <div className="mt-2 flex items-center justify-between gap-2 text-xs font-bold"><span className="text-slate-600">{statusLabel(order)}</span><span className="text-indigo-600 inline-flex items-center gap-1">Open pass <ArrowRight className="size-3.5" /></span></div>
             </Link>
           ))}
+        {!loading && <div className="pt-1 text-xs text-slate-600">
+          {forget === "idle" && <button type="button" disabled={busy} className="font-bold underline underline-offset-4"
+            onClick={() => setForget("confirm")}>Clear saved passes and contact details</button>}
+          {forget === "confirm" && <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950">
+            <p>Save your order number and PIN first. This clears passes, your contact details and your preferred shop from this browser on this site. Your orders stay with the shop. Close other open tabs on shared devices.</p>
+            <div className="flex gap-3">
+              <button type="button" disabled={busy} className="rounded-lg bg-slate-900 px-3 py-2 font-bold text-white" onClick={() => {
+                const cleared = clearSavedPasses();
+                setNumber(""); setPhone(""); setPin(""); setError(null); setOrders([]);
+                setForget(cleared ? "cleared" : "failed");
+              }}>Clear this browser</button>
+              <button type="button" className="font-bold" onClick={() => setForget("idle")}>Cancel</button>
+            </div>
+          </div>}
+          {forget === "cleared" && <p role="status">Saved passes and contact details cleared from this site.</p>}
+          {forget === "failed" && <p role="alert">Could not verify removal. Clear this site’s data in your browser settings.</p>}
+        </div>}
       </section>
 
       <form onSubmit={recover} className="rounded-2xl bg-white border border-slate-200 shadow-sm p-4 space-y-3">

@@ -101,18 +101,17 @@ export default function HomePage() {
     fileState.current.forEach(file => { if (file.thumb?.startsWith("blob:")) URL.revokeObjectURL(file.thumb); });
   }, []);
 
-  const loadConfiguration = useCallback(async () => {
+  const loadConfiguration = useCallback(() => {
     const sequence = ++ratesSequence.current;
-    try {
-      const currentRates = await fetchRates();
+    return fetchRates().then(currentRates => {
       if (sequence !== ratesSequence.current) return;
       setRates(currentRates);
       setConfigReady(true);
-    } catch {
+    }).catch(() => {
       if (sequence === ratesSequence.current) setConfigReady(false);
-    } finally {
+    }).finally(() => {
       if (sequence === ratesSequence.current) setConfigLoading(false);
-    }
+    });
   }, []);
   useEffect(() => {
     void loadConfiguration().then(() => {
