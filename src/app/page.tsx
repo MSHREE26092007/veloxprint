@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
+import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   UploadCloud, FileText, FileImage, FileType2, Minus, Plus, Trash2,
   MapPin, Bike, Store, ChevronDown, Loader2, Sparkles,
   Lock, ArrowRight, CheckCircle2, AlertCircle, SlidersHorizontal,
-  Navigation, Crosshair,
+  Navigation, Crosshair, Calculator,
 } from "lucide-react";
 import { useGeolocation, formatDistance, rankHubsByDistance, pickNearestHub } from "@/lib/geo";
 import {
@@ -337,6 +338,9 @@ export default function HomePage() {
             <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1"><Lock className="size-3" /> Private files · deleted after handover</span>
             <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 font-mono">B&amp;W {inrShort(rates.bwSingle)}/pg</span>
             <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 font-mono">Color {inrShort(rates.colorSingle)}/pg</span>
+            {!files.length && <Link href="/estimate" className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1.5 font-bold text-indigo-700">
+              <Calculator className="size-3.5" /> Estimate print cost
+            </Link>}
           </div>
         </div>
       </section>

@@ -10,9 +10,11 @@ import {
 import Link from "next/link";
 import Image from "next/image";
 import { ApiError, fetchOrder, recoverOrderAccess } from "@/lib/api";
-import { orderShareText, whatsappNumber } from "@/lib/customer";
+import { orderShareText, shopWhatsappUrl, whatsappUrl } from "@/lib/customer";
 import { UpiPaymentModal } from "@/components/UpiPaymentModal";
 import { inr, inrShort, BINDING_LABELS, PAPER_LABELS } from "@/lib/pricing";
+import { ReadyChime } from "@/components/ReadyChime";
+import { ReceiptButton } from "@/components/ReceiptButton";
 import { OrderJourney } from "@/components/journey/OrderJourney";
 import type { Order } from "@/types/print";
 
@@ -101,6 +103,8 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
 
   const paid = order.paymentStatus === "paid";
   const delivery = order.fulfillmentType === "delivery";
+  const message = orderShareText(order);
+  const shopLink = shopWhatsappUrl(message);
   const statusBadge =
     order.orderStatus === "collected" ? { text: delivery ? "DELIVERED" : "COLLECTED", cls: "bg-slate-900 text-white" }
     : order.orderStatus === "ready" ? { text: "READY", cls: "bg-[#10B981] text-white" }
@@ -129,6 +133,8 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
           <IndianRupee className="size-5" /> Payment options · {inrShort(order.totalAmount)}
         </button>
       )}
+
+      <ReadyChime key={order.id} status={order.orderStatus} />
 
       {/* Boarding-pass ticket */}
       <motion.section initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
@@ -178,10 +184,10 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
                 </p>
               </>}
               <div className="mt-3 flex flex-wrap justify-center sm:justify-start gap-2">
-                <a href={`https://wa.me/${whatsappNumber(order.customerPhone)}?text=${encodeURIComponent(orderShareText({ ...order, pickupPin: order.pickupPin || undefined }))}`}
+                <a href={shopLink || whatsappUrl(null, message)}
                   target="_blank" rel="noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] hover:bg-emerald-600 text-white px-3.5 py-2 text-xs font-bold transition">
-                  <MessageCircle className="size-3.5" /> Share order details
+                  <MessageCircle className="size-3.5" /> {shopLink ? "Message shop" : "Share via WhatsApp"}
                 </a>
                 <a href="/track" className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] px-3.5 py-2 text-xs font-bold text-slate-600 hover:border-indigo-300 transition">
                   Find later via Track
@@ -217,6 +223,7 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
               </div>
             ))}
           </div>
+          <ReceiptButton order={order} />
         </div>
       </motion.section>
 

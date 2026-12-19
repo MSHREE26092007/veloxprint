@@ -32,6 +32,9 @@ There are no fake customer payment confirmations. The default payment mode accep
 
 ## Customer features
 
+- **Estimate print cost** (`/estimate`) compares single and double-sided printing for one document. It uses the current checkout rate card, includes finishing, delivery and GST, and requires no uploads or personal data. Customers can copy an estimate while ordering is paused. Checkout confirms the final amount.
+- **Chime when ready** is an optional sound on an open order pass. Enabling it plays a test tone. A shop update to ready plays a two-note chime. The preview cannot trigger an alert. The device must allow audio and keep the tab running.
+- **Download receipt (PDF)** is available on a paid pass before and after collection. The browser uses the stored line items and paid total, with delivery and applicable tax shown together for deliveries. The receipt excludes document names, PINs, names, contact details, addresses and payment references. Tax invoices are handled separately by the shop.
 - Upload **PDF, PNG or JPEG**; export Word and other documents to PDF first.
 - Up to **20 files**, **4 MB combined**, **2,000 PDF pages per file**, and **100 copies** per file. The combined request cap leaves room for multipart metadata within the hosting function's request limit.
 - Images must be **8 megapixels or smaller**. Server inspection also enforces a shared 32 MiB decoded-work budget, limited PDF structural streams, and parser depth/work limits. Very complex files may need splitting or re-exporting. Animated PNGs and uncommon structural PDF compression are rejected with a useful error; inspection does not rasterize PDF page or image content.
@@ -45,7 +48,7 @@ There are no fake customer payment confirmations. The default payment mode accep
 - Recover a pass on another device using **order number + phone number + PIN**. Recovery rotates the access credential, so older saved sessions must recover again.
 - **View order journey** opens the pass after checkout. It shows placement, payment, printing, readiness and PIN handover from the order record. Shop updates end any preview in progress.
 - **Help → How it works** (`/help#journey`) lets customers preview pickup and delivery without ordering. Select a step or play the tour. With reduced motion, use the step buttons. The scooter illustrates delivery in the tour. There is no courier location feed.
-- Share an order summary through WhatsApp without disclosing the pickup PIN. Support links appear only when a real shop number is configured.
+- Share an order summary through WhatsApp without including the pickup PIN, phone, delivery address or coordinates. The pass opens the configured shop chat when `NEXT_PUBLIC_SHOP_WHATSAPP` is set and the WhatsApp share picker otherwise. The customer chooses whether to send the message.
 
 Keep the pickup PIN private. It is both a recovery credential and a handover code. A phone number alone does not reveal orders.
 

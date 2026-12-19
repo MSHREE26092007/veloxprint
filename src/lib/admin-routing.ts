@@ -27,7 +27,7 @@ export function createAdminRedirects(adminSiteUrl?: string, customerSiteUrl?: st
     { source: "/admin/:path*", missing: [adminHost], destination: `${admin.origin}/admin/:path*`, permanent: false },
   ];
   if (customer) {
-    for (const source of ["/payment", "/track", "/help", "/order/:path*"]) {
+    for (const source of ["/payment", "/track", "/help", "/estimate", "/order/:path*"]) {
       rules.push({ source, has: [adminHost], destination: `${customer.origin}${source}`, permanent: false });
     }
   }
