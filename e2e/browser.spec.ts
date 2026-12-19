@@ -474,7 +474,7 @@ test("estimates work while shops are paused, handle missing prices and compare p
   await page.getByRole("button", { name: "Copy estimate" }).click();
   await expect(page.getByText(/Estimate copied|Select and copy this estimate/)).toBeVisible();
   await page.getByLabel("Pages per copy").fill("2001");
-  await expect(page.getByRole("alert")).toContainText("whole numbers");
+  await expect(page.getByRole("region", { name: "Print settings" }).getByRole("alert")).toContainText("whole numbers");
   await expect(total).toHaveText("—");
   await expect(page.getByRole("button", { name: "Copy estimate" })).toHaveCount(0);
   expect(changes).toEqual([]);
