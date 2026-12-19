@@ -28,7 +28,7 @@ describe("separate admin and customer origins", () => {
     expect(getRedirectUrl(await route(`${customer}/admin`))).toBe(`${admin}/admin/queue`);
   });
 
-  it.each(["/payment", "/track", "/help", "/order/VP-123456"])("keeps customer page %s on the storefront", async path => {
+  it.each(["/payment", "/track", "/help", "/estimate", "/order/VP-123456"])("keeps customer page %s on the storefront", async path => {
     expect(getRedirectUrl(await route(`${admin}${path}`))).toBe(`${customer}${path}`);
     expect(getRedirectUrl(await route(`${customer}${path}`))).toBeNull();
   });

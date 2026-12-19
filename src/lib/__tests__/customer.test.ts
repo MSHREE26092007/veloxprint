@@ -26,6 +26,11 @@ describe("whatsappNumber / whatsappUrl", () => {
 });
 
 describe("orderShareText", () => {
+  it("keeps the delivery address and location out of the WhatsApp message", () => {
+    const text = orderShareText({ orderNumber: "VP-1234", totalAmount: 56, deliveryAddress: "Private address GPS 13.000, 80.000", fulfillmentType: "delivery" });
+    expect(text).toContain("delivery");
+    expect(text).not.toMatch(/Private address|GPS|13.000|80.000/);
+  });
   it("shares order details without exposing the handover PIN", () => {
     const t = orderShareText({ orderNumber: "VP-1234", pickupPin: "4829", totalAmount: 56, hubName: "Campus Gate Hub", fulfillmentType: "pickup" });
     expect(t).toContain("VP-1234");

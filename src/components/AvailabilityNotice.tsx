@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { Clock3, Loader2, RefreshCw, Ticket } from "lucide-react";
+import { Calculator, Clock3, Loader2, RefreshCw, Ticket } from "lucide-react";
 
 export function AvailabilityNotice({ loading, failed, retry, hasDraft = false }: {
   loading: boolean; failed: boolean; retry: () => Promise<unknown>; hasDraft?: boolean;
@@ -33,7 +33,10 @@ export function AvailabilityNotice({ loading, failed, retry, hasDraft = false }:
           <RefreshCw className={`size-4 ${retrying ? "animate-spin" : ""}`} /> {retrying ? "Checking…" : "Check again"}
         </button>
       </div>
-      <Link href="/help" className="mt-4 inline-block text-sm font-semibold text-indigo-700 underline underline-offset-4">Get help</Link>
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-x-5 gap-y-3 text-sm font-semibold text-indigo-700">
+        {!hasDraft && <Link href="/estimate" className="inline-flex items-center gap-1.5 hover:underline"><Calculator className="size-4" /> Estimate print cost</Link>}
+        <Link href="/help" className="underline underline-offset-4">Get help</Link>
+      </div>
     </section>
   );
 }

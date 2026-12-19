@@ -13,6 +13,14 @@ const FAQS = [
     a: "Most orders are ready in about 10 minutes after payment. Bigger files or busy hubs can take a little longer — your pickup pass updates live.",
   },
   {
+    q: "Can I get an alert when my prints are ready?",
+    a: "Open your pass and turn on Chime when ready. You’ll hear a test tone. Keep this tab open and sound on. Sleeping devices and background tabs may delay or block sound. The pass always shows the latest status it received.",
+  },
+  {
+    q: "How do I download a receipt?",
+    a: "Once payment is confirmed, open your order pass and select Download receipt (PDF). The receipt stays available after handover. It leaves out your PIN, address, phone number and document names. Ask the print shop for a tax invoice.",
+  },
+  {
     q: "Which files can I upload?",
     a: "PDF, PNG and JPG, up to 4 MB combined per order and 20 files. Export Word documents as PDF first. Password-protected or unreadable files must be exported again before uploading.",
   },
@@ -53,6 +61,7 @@ export default function HelpPage() {
           <HelpCircle className="size-6 text-[#4F46E5]" /> Help &amp; FAQ
         </h1>
         <p className="text-sm text-slate-500 mt-1">Quick answers about ordering, payment and collection.</p>
+        <Link href="/estimate" className="mt-2 inline-block text-sm font-semibold text-indigo-700 underline underline-offset-4">Estimate print cost before uploading</Link>
       </header>
 
       <div className="grid grid-cols-3 gap-2">

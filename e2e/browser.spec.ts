@@ -1,3 +1,4 @@
+import { DEFAULT_RATES } from "../src/lib/pricing";
 import { test, expect } from "@playwright/test";
 import QRCode from "qrcode";
 import { ADMIN, orderMeta, pdfBytes, testHub } from "./helpers";
@@ -58,6 +59,8 @@ test("customer uploads, saves a private pass, and shop completes the order", asy
   await expect(page.getByText("#" + order.orderNumber, { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Copy secret code" })).toHaveText(order.pickupPin.split("").join(" "));
   await expect(page.getByText("UNPAID", { exact: true })).toBeVisible();
+  const receipt = page.getByRole("button", { name: "Download receipt (PDF)" });
+  await expect(receipt).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.reload();
   await expect(page.getByRole("button", { name: "Copy secret code" })).toHaveText(order.pickupPin.split("").join(" "));
@@ -145,6 +148,11 @@ test("customer uploads, saves a private pass, and shop completes the order", asy
   await page.reload();
   await expect(page.getByText("COLLECTED", { exact: true })).toBeVisible();
   await expect(page.getByText("Uploaded files deleted from print storage")).toBeVisible();
+  const download = page.waitForEvent("download");
+  await receipt.click();
+  const pdf = await download;
+  expect(pdf.suggestedFilename()).toBe(`VeloxPrint-${order.orderNumber}-receipt.pdf`);
+  expect(await pdf.failure()).toBeNull();
   await page.goto("/track");
   await expect(page.getByText("#" + order.orderNumber, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Remove saved data" }).click();
@@ -371,6 +379,14 @@ test("a delivery tour stays separate from shop updates and PIN handover", async 
     hubId: null, fulfillmentType: "delivery", deliveryAddress: "Floor 2, Test Street", totalAmount: 83,
     createdAt: "2026-02-02", paymentStatus: "paid", paymentRef: null, orderStatus: "queued", items: [],
   };
+  await page.addInitScript(() => {
+    const create = AudioContext.prototype.createOscillator;
+    AudioContext.prototype.createOscillator = function() {
+      const root = document.documentElement;
+      root.dataset.notes = String(Number(root.dataset.notes ?? 0) + 1);
+      return create.call(this);
+    };
+  });
   const writes: string[] = [];
   await page.route("**/api/orders**", route => {
     if (route.request().method() !== "GET") writes.push(route.request().method());
@@ -379,15 +395,23 @@ test("a delivery tour stays separate from shop updates and PIN handover", async 
   await page.goto("/order/" + order.orderNumber);
   const progress = page.getByRole("region", { name: "Order progress" });
   await expect(progress.getByText("In the print queue")).toBeVisible();
+  const chime = page.getByRole("button", { name: /Chime when ready/ });
+  await expect(chime).toHaveAttribute("aria-pressed", "false");
+  await chime.click();
+  await expect(chime).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("html")).toHaveAttribute("data-notes", "1");
   await progress.getByRole("button", { name: "Preview Delivered" }).click();
   await expect(progress.getByText("Journey preview", { exact: true })).toBeVisible();
   await expect(page.getByText("PAID", { exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-notes", "1");
   order.orderStatus = "printing";
   await expect(progress.getByText("Printing your documents")).toBeVisible({ timeout: 10_000 });
   await expect(progress.getByRole("button", { name: "Back to order" })).toHaveCount(0);
   order.orderStatus = "ready";
   await expect(progress.getByText("Ready for delivery")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText("Delivery pass", { exact: true })).toBeVisible();
+  await expect(chime).toHaveCount(0);
+  await expect(page.locator("html")).toHaveAttribute("data-notes", "3");
   await expect(page.getByRole("button", { name: "Copy secret code" })).toBeVisible();
   order.orderStatus = "collected";
   await expect(page.getByText("DELIVERED", { exact: true })).toBeVisible({ timeout: 10_000 });
@@ -415,4 +439,43 @@ test("the public tour plays, pauses and supports manual steps with reduced motio
   await expect(current).toHaveText("Collected");
   expect(await demo.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("estimates work while shops are paused, handle missing prices and compare per-copy duplex costs", async ({ page }) => {
+  let online = false;
+  const changes: string[] = [];
+  await page.route("**/api/**", route => {
+    const req = route.request();
+    if (req.method() !== "GET") changes.push(req.url());
+    if (req.url().endsWith("/api/hubs")) return route.fulfill({ json: [] });
+    if (req.url().endsWith("/api/rates")) return online
+      ? route.fulfill({ json: { ...DEFAULT_RATES, gstPercent: 18 } })
+      : route.fulfill({ status: 503, json: { error: "Rates offline" } });
+    return route.continue();
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Estimate print cost" }).click();
+  await expect(page.getByText(/Current rates are unavailable/)).toBeVisible();
+  await expect(page.locator("output")).toHaveCount(0);
+  online = true;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText(/Ordering is paused/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Start a new order" })).toHaveCount(0);
+  await page.getByLabel("Pages per copy").fill("15");
+  await page.getByLabel("Copies", { exact: true }).fill("2");
+  await page.getByRole("button", { name: "Color", exact: true }).click();
+  await page.getByRole("combobox", { name: "Finishing" }).selectOption("spiral");
+  await page.getByRole("button", { name: "Delivery", exact: true }).click();
+  const total = page.locator("output");
+  await expect(total).toHaveText("₹449.80");
+  await page.getByRole("button", { name: /Save ₹70.80/ }).click();
+  await expect(total).toHaveText("₹379.00");
+  await expect(page.getByText("30 printed pages · 16 sheets")).toBeVisible();
+  await page.getByRole("button", { name: "Copy estimate" }).click();
+  await expect(page.getByText(/Estimate copied|Select and copy this estimate/)).toBeVisible();
+  await page.getByLabel("Pages per copy").fill("2001");
+  await expect(page.getByRole("region", { name: "Print settings" }).getByRole("alert")).toContainText("whole numbers");
+  await expect(total).toHaveText("—");
+  await expect(page.getByRole("button", { name: "Copy estimate" })).toHaveCount(0);
+  expect(changes).toEqual([]);
 });
