@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { ChevronDown, HelpCircle, MessageCircle, Lock, Truck, IndianRupee } from "lucide-react";
+import { JourneyDemo } from "@/components/journey/OrderJourney";
 import { shopWhatsappUrl } from "@/lib/customer";
 
 const FAQS = [
@@ -66,6 +67,8 @@ export default function HelpPage() {
           </div>
         ))}
       </div>
+
+      <JourneyDemo />
 
       <div className="space-y-2">
         {FAQS.map((f, i) => {

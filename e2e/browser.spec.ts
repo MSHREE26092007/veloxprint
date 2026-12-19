@@ -45,7 +45,16 @@ test("customer uploads, saves a private pass, and shop completes the order", asy
   const order = await response.json();
   if (!isMobile) expect(order.id).toBe(original?.id);
   await expect.poll(() => page.evaluate(() => localStorage.getItem("velox_order_access_v1"))).toContain(order.id);
-  await page.goto("/order/" + order.orderNumber);
+  const checkout = page.getByRole("dialog", { name: "Complete payment" });
+  await expect(checkout.getByText("Order placed")).toBeVisible();
+  await checkout.getByRole("button", { name: "View order journey" }).click();
+  await expect(page).toHaveURL("/order/" + order.orderNumber);
+  const progress = page.getByRole("region", { name: "Order progress" });
+  await expect(progress.getByText("Order received")).toBeVisible();
+  await progress.getByRole("button", { name: "Preview Ready" }).click();
+  await expect(progress.getByText(/head to the print shop/i)).toBeVisible();
+  await progress.getByRole("button", { name: "Back to order" }).click();
+  await expect(progress.locator('[aria-current="step"]')).toHaveText("Placed");
   await expect(page.getByText("#" + order.orderNumber, { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Copy secret code" })).toHaveText(order.pickupPin.split("").join(" "));
   await expect(page.getByText("UNPAID", { exact: true })).toBeVisible();
@@ -354,4 +363,56 @@ test("delivery review keeps location optional and handles a price change before 
   await dialog.getByRole("button", { name: "Edit" }).click();
   await page.getByRole("button", { name: /Review order/ }).click();
   await expect(dialog.getByText("₹46.00")).toBeVisible();
+});
+
+test("a delivery tour stays separate from shop updates and PIN handover", async ({ page }) => {
+  const order: Order = {
+    id: "demo", orderNumber: "VP-4876", customerName: "Test Customer", customerPhone: "9876543210", pickupPin: "9876",
+    hubId: null, fulfillmentType: "delivery", deliveryAddress: "Floor 2, Test Street", totalAmount: 83,
+    createdAt: "2026-02-02", paymentStatus: "paid", paymentRef: null, orderStatus: "queued", items: [],
+  };
+  const writes: string[] = [];
+  await page.route("**/api/orders**", route => {
+    if (route.request().method() !== "GET") writes.push(route.request().method());
+    return route.fulfill({ json: order });
+  });
+  await page.goto("/order/" + order.orderNumber);
+  const progress = page.getByRole("region", { name: "Order progress" });
+  await expect(progress.getByText("In the print queue")).toBeVisible();
+  await progress.getByRole("button", { name: "Preview Delivered" }).click();
+  await expect(progress.getByText("Journey preview", { exact: true })).toBeVisible();
+  await expect(page.getByText("PAID", { exact: true })).toBeVisible();
+  order.orderStatus = "printing";
+  await expect(progress.getByText("Printing your documents")).toBeVisible({ timeout: 10_000 });
+  await expect(progress.getByRole("button", { name: "Back to order" })).toHaveCount(0);
+  order.orderStatus = "ready";
+  await expect(progress.getByText("Ready for delivery")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("Delivery pass", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy secret code" })).toBeVisible();
+  order.orderStatus = "collected";
+  await expect(page.getByText("DELIVERED", { exact: true })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("button", { name: "Copy secret code" })).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("the public tour plays, pauses and supports manual steps with reduced motion", async ({ page }) => {
+  await page.goto("/help#journey");
+  const demo = page.getByRole("region", { name: "How it works" });
+  const current = demo.locator('[aria-current="step"]');
+  await demo.getByRole("button", { name: "Play tour" }).click();
+  await expect(current).toHaveText("Placed");
+  await demo.getByRole("button", { name: "Pause tour" }).click();
+  await expect(demo.getByRole("button", { name: "Resume" })).toBeVisible();
+  await demo.getByRole("button", { name: "Resume" }).click();
+  for (const label of ["Paid", "Printing", "Ready", "Delivered"]) {
+    await expect(current).toHaveText(label, { timeout: 8_000 });
+  }
+  await expect(demo.getByRole("button", { name: "Play tour" })).toBeVisible({ timeout: 8_000 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await demo.getByRole("button", { name: "Pickup", exact: true }).click();
+  await expect(demo.getByRole("button", { name: "Play tour" })).toBeHidden();
+  await demo.getByRole("button", { name: "Preview Collected" }).click();
+  await expect(current).toHaveText("Collected");
+  expect(await demo.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

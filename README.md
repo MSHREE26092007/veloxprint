@@ -43,7 +43,8 @@ There are no fake customer payment confirmations. The default payment mode accep
 - **Track my order → Remove saved data** clears customer passes, contact details, shop preference and cached location for the current browser origin. Save the order numbers and PINs first. The shop retains its records. **Help → Privacy & files** explains document handling and cleanup limits.
 - Save a private pass with order number, QR code and four-digit PIN. Recent orders are available on the same device.
 - Recover a pass on another device using **order number + phone number + PIN**. Recovery rotates the access credential, so older saved sessions must recover again.
-- The customer sees pending, paid, printing, ready and collected status, with periodic updates.
+- **View order journey** opens the pass after checkout. It shows placement, payment, printing, readiness and PIN handover from the order record. Shop updates end any preview in progress.
+- **Help → How it works** (`/help#journey`) lets customers preview pickup and delivery without ordering. Select a step or play the tour. With reduced motion, use the step buttons. The scooter illustrates delivery in the tour. There is no courier location feed.
 - Share an order summary through WhatsApp without disclosing the pickup PIN. Support links appear only when a real shop number is configured.
 
 Keep the pickup PIN private. It is both a recovery credential and a handover code. A phone number alone does not reveal orders.

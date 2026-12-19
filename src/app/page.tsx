@@ -677,7 +677,7 @@ export default function HomePage() {
         onEdit={() => { setReview(null); setUncertain(false); }} onPlace={placeOrder} />}
       <AnimatePresence>
         {payOrder && (
-          <UpiPaymentModal order={payOrder}
+          <UpiPaymentModal justPlaced order={payOrder}
             onClose={() => { setPayOrder(null); router.push(`/order/${encodeURIComponent(payOrder.orderNumber)}`); }}
             onConfirmed={o => { router.push(`/order/${encodeURIComponent(o.orderNumber)}`); }} />
         )}
