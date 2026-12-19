@@ -37,10 +37,25 @@ export function adminHeaders(): Record<string, string> {
 interface SavedOrderAccess { id: string; orderNumber: string; token: string; createdAt: string }
 const ACCESS_KEY = "velox_order_access_v1";
 let accessMemory: SavedOrderAccess[] = [];
+let memoryOnly = false;
+
+// Clear only customer data for this storefront. Operator sessions and server orders are independent.
+export function clearCustomerData(): boolean {
+  accessMemory = [];
+  memoryOnly = false;
+  let cleared = true;
+  for (const key of [ACCESS_KEY, "velox_last_order", "velox_name", "velox_phone", "velox_hub", "velox_location"]) {
+    try { localStorage.removeItem(key); } catch { cleared = false; }
+  }
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("velox-orders-changed"));
+  return cleared;
+}
+
 export function savedOrderAccess(): SavedOrderAccess[] {
   try {
     const raw = localStorage.getItem(ACCESS_KEY);
-    if (!raw) return accessMemory;
+    if (memoryOnly) return accessMemory;
+    if (!raw) return (accessMemory = []);
     const data: unknown = JSON.parse(raw);
     if (Array.isArray(data)) accessMemory = data.filter((entry): entry is SavedOrderAccess =>
       typeof entry?.id === "string" && typeof entry?.orderNumber === "string" &&
@@ -56,8 +71,9 @@ export function rememberOrderAccess(order: Order & { accessToken?: string }): vo
   ].slice(0, 50);
   try {
     localStorage.setItem(ACCESS_KEY, JSON.stringify(accessMemory));
-    localStorage.setItem("velox_last_order", order.orderNumber);
-  } catch { /* The current tab can still access the order. */ }
+    memoryOnly = false;
+  } catch { memoryOnly = true; }
+  try { localStorage.setItem("velox_last_order", order.orderNumber); } catch { /* Optional preference. */ }
   if (typeof window !== "undefined") window.dispatchEvent(new Event("velox-orders-changed"));
 }
 function normalizedOrderKey(value: string): string {
@@ -120,6 +136,8 @@ export async function recoverOrderAccess(orderNumber: string, phone: string, pin
 }
 
 export interface CreateOrderPayload {
+  expectedTotalPaise?: number;
+  retryKey?: string;
   customerName: string; customerPhone: string; hubId: string | null;
   fulfillmentType: "pickup" | "delivery"; deliveryAddress: string | null;
   items: Order["items"];

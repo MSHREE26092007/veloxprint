@@ -1,5 +1,6 @@
 import { connection, NextRequest } from "next/server";
 import { listHubs, saveHubDb, setHubStatusDb, type HubInput } from "@/lib/server/repository";
+import { isSampleHub } from "@/lib/hubs";
 import { isOperatorAuthorized } from "@/lib/server/guard";
 import { ApiError, apiError, json, readJson } from "@/lib/server/http";
 
@@ -8,7 +9,8 @@ export async function GET(req: NextRequest) {
   try {
     const all = req.nextUrl.searchParams.get("all") === "1";
     if (all && !isOperatorAuthorized(req)) return json({ error: "Unlock the shop terminal first." }, 401);
-    return json(await listHubs(all));
+    const hubs = await listHubs(all);
+    return json(!all && process.env.NODE_ENV === "production" ? hubs.filter(h => !isSampleHub(h)) : hubs);
   } catch (error) { return apiError(error); }
 }
 

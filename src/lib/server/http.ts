@@ -9,6 +9,12 @@ export class ApiError extends Error {
   }
 }
 
+/** The displayed price is a condition for saving an order, never the source of its price. */
+export function verifyReviewedTotal(total: number, expectedTotalPaise?: number) {
+  if (expectedTotalPaise !== undefined && Math.round(total * 100) !== expectedTotalPaise)
+    throw new ApiError("The total has changed. Check the updated bill and review your order again.", 409);
+}
+
 export function json(data: unknown, status = 200) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
 }

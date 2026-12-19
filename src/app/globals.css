@@ -13,6 +13,9 @@
 }
 
 html {
+  --font-inter: "Inter Variable";
+  --font-jakarta: "Plus Jakarta Sans Variable";
+  --font-jetbrains: "JetBrains Mono Variable", monospace;
   scroll-behavior: smooth;
   overflow-x: clip;
 }

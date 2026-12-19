@@ -10,11 +10,13 @@ export async function GET() {
   const backend = await checkBackendHealthDb();
   const payments = publicPaymentConfig();
   const problems = [...productionMisconfig(), ...backend.problems, ...paymentConfigurationProblems()];
+  if (process.env.NODE_ENV !== "production")
+    problems.push("This is a development server. Run a production build before launch.");
   if (payments.provider === "razorpay" && payments.testMode)
     problems.push("Razorpay test mode is enabled. Use live credentials before accepting real payments.");
   return json({
     ok: backend.ok, mode, adminConfigured: !!adminSecret(),
-    productionReady: problems.length === 0 && (mode === "supabase" || (!!process.env.VELOX_DATA_DIR && !process.env.VERCEL)),
+    productionReady: backend.ok && problems.length === 0 && (mode === "supabase" || (!!process.env.VELOX_DATA_DIR && !process.env.VERCEL)),
     paymentsMode: payments.provider === "manual" ? "manual" : payments.testMode ? "test" : "live",
     payments, problems, time: new Date().toISOString(),
   }, backend.ok ? 200 : 503);

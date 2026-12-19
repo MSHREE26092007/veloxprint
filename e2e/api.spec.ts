@@ -1,6 +1,26 @@
 import { test, expect } from "@playwright/test";
 import { ADMIN, CRON, orderMeta, pdfBytes, testHub } from "./helpers";
 
+test("production backend requires a real active shop, including when samples exist", async ({ request }) => {
+  // The suite starts with an isolated, unseeded database.
+  const initial = await request.get("/api/healthz");
+  expect(initial.status()).toBe(503);
+  expect(await initial.json()).toMatchObject({ ok: false, productionReady: false });
+  const sample = {
+    name: "Campus Gate Hub", address: "Test address, Test Campus", latitude: null, longitude: null,
+    avg_wait_mins: 10, is_active: true, store_status: "open",
+  };
+  const hub = await (await request.put("/api/hubs", { headers: ADMIN, data: sample })).json();
+  expect(await (await request.get("/api/hubs")).json()).toEqual([]);
+  expect((await request.get("/api/healthz")).status()).toBe(503);
+  const update = await request.put("/api/hubs", { headers: ADMIN, data: { ...sample, id: hub.id, name: "QA Print Counter" } });
+  expect(update.status()).toBe(200);
+  const active = await request.get("/api/healthz");
+  expect(active.status()).toBe(200);
+  expect(await active.json()).toMatchObject({ ok: true });
+  expect(await (await request.get("/api/hubs")).json()).toMatchObject([{ name: "QA Print Counter" }]);
+});
+
 test("protected order, real server price, payment, print, PIN handover and deletion", async ({ request }) => {
   const hub = await testHub(request);
   expect((await request.get("/api/orders")).status()).toBe(401);
@@ -80,6 +100,12 @@ test("rejects missing documents, bad prices, and closed shops", async ({ request
     meta: JSON.stringify(invalidCopies), "file_client-1": { name: "test.pdf", mimeType: "application/pdf", buffer: await pdfBytes() },
   } });
   expect(invalid.status()).toBe(400);
+  const stale = await request.post("/api/orders/create", { multipart: {
+    meta: JSON.stringify({ ...meta, expectedTotalPaise: 10799 }),
+    "file_client-1": { name: "test.pdf", mimeType: "application/pdf", buffer: await pdfBytes() },
+  } });
+  expect(stale.status()).toBe(409);
+  expect((await stale.json()).error).toContain("total has changed");
   await request.patch("/api/hubs", { headers: ADMIN, data: { id: hub.id, store_status: "closed" } });
   const closed = await request.post("/api/orders/create", { multipart: {
     meta: JSON.stringify(meta), "file_client-1": { name: "test.pdf", mimeType: "application/pdf", buffer: await pdfBytes() },

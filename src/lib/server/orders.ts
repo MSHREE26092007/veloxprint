@@ -7,7 +7,8 @@ import type { Order, OrderItem } from "@/types/print";
 import { computeBill, itemTotal, type Rates } from "@/lib/pricing";
 import { normalizePhone, phoneLookupVariants } from "@/lib/customer";
 import { judgeOtp, nextLock, type OtpVerdict } from "@/lib/otp";
-import { ApiError } from "./http";
+import { isSampleHub } from "@/lib/hubs";
+import { ApiError, verifyReviewedTotal } from "./http";
 
 interface OrderRow {
   id: string; order_number: string; pickup_pin: string; customer_name: string; customer_phone: string;
@@ -113,12 +114,12 @@ export interface CreateOrderInput {
   orderNumber: string; pickupPin: string; accessTokenHash: string;
   customerName: string; customerPhone: string; hubId: string | null;
   fulfillmentType: Order["fulfillmentType"]; deliveryAddress: string | null;
+  expectedTotalPaise?: number;
   items: Omit<OrderItem, "orderId" | "storagePath" | "isFilePurged">[];
   files: { itemId: string; name: string; bytes: Buffer }[];
 }
 
-export function createOrder(input: CreateOrderInput): Order {
-  const orderId = randomUUID();
+export function createOrder(input: CreateOrderInput, orderId: string = randomUUID()): Order {
   const savedPaths = new Map<string, string>();
   const dir = path.join(UPLOADS_DIR, orderId);
   try {
@@ -126,17 +127,19 @@ export function createOrder(input: CreateOrderInput): Order {
     for (const file of input.files) {
       const name = file.name.replace(/[^\w.\-]+/g, "_").slice(-160);
       const rel = `${orderId}/${file.itemId}-${name}`;
-      fs.writeFileSync(path.join(UPLOADS_DIR, rel), file.bytes, { flag: "wx", mode: 0o600 });
+      const fd = fs.openSync(path.join(UPLOADS_DIR, rel), "wx", 0o600);
       savedPaths.set(file.itemId, rel);
+      try { fs.writeFileSync(fd, file.bytes); } finally { fs.closeSync(fd); }
     }
     db.transaction(() => {
-      const hub = db.prepare("SELECT is_active,store_status FROM print_hubs WHERE id=?").get(input.hubId) as { is_active: number; store_status: string } | undefined;
-      if (!hub?.is_active || hub.store_status === "closed") throw new ApiError("Select an available print hub", 409);
+      const hub = db.prepare("SELECT name,is_active,store_status FROM print_hubs WHERE id=?").get(input.hubId) as { name: string; is_active: number; store_status: string } | undefined;
+      if (!hub?.is_active || hub.store_status === "closed" || (process.env.NODE_ENV === "production" && isSampleHub(hub))) throw new ApiError("Select an available print hub", 409);
       const rates = getRates();
       const bill = computeBill(input.items, input.fulfillmentType, rates.gstPercent > 0, rates);
       if (!Number.isFinite(bill.total) || bill.total < 0 || bill.total > 9_999_999) {
         throw new ApiError("The order total is outside the supported range. Split this order or contact the shop.");
       }
+      verifyReviewedTotal(bill.total, input.expectedTotalPaise);
       db.prepare(`INSERT INTO orders (id,order_number,pickup_pin,access_token_hash,customer_name,customer_phone,hub_id,
         fulfillment_type,delivery_address,total_amount,payment_status,order_status)
         VALUES (?,?,?,?,?,?,?,?,?,?,'pending','queued')`)
@@ -153,7 +156,10 @@ export function createOrder(input: CreateOrderInput): Order {
       }
     }).immediate();
   } catch (error) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    // Concurrent attempts share an order directory but have unique server-generated filenames.
+    // Remove only the files written by this transaction.
+    for (const rel of savedPaths.values()) fs.rmSync(path.join(UPLOADS_DIR, rel), { force: true });
+    try { fs.rmdirSync(dir); } catch { /* A successful attempt may own the directory. */ }
     throw error;
   }
   return getOrder(orderId)!;

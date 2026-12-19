@@ -2,11 +2,19 @@
 
 import { useEffect, useState } from "react";
 import { Loader2, RefreshCw, Store } from "lucide-react";
+import { refreshHubs, useStorefront } from "@/lib/storefront";
+import { AvailabilityNotice } from "@/components/AvailabilityNotice";
 import { ManualUpiPayment } from "@/components/ManualUpiPayment";
 import { fetchPaymentConfig } from "@/lib/payments";
 import type { PaymentConfig } from "@/types/payments";
 
 export default function PaymentPageClient() {
+  const { status, preferred } = useStorefront();
+  if (!preferred) return <AvailabilityNotice loading={status === "loading"} failed={status === "error"} retry={refreshHubs} />;
+  return <PaymentDetails />;
+}
+
+function PaymentDetails() {
   const [config, setConfig] = useState<PaymentConfig | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
