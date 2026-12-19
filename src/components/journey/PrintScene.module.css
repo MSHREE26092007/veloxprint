@@ -1,0 +1,83 @@
+/* Short, one-shot motions. The resting artwork is also the reduced-motion view. */
+@media (prefers-reduced-motion: no-preference) {
+  .load { animation: load .7s ease-out; }
+  .pop { animation: pop .45s .45s both; }
+  .arrival { animation: pop .4s 1.55s both; }
+  .clouds { animation: drift 2.6s ease-out; }
+  .route { animation: travel 2.4s linear; }
+  .feed { animation: feed 1.25s 2 both; }
+  .print { animation: print 1.25s 2 both; }
+  .light { animation: blink .35s 6; }
+  .wrap { animation: wrap .45s both; }
+  .pack { animation: pack .8s .2s ease-out both; }
+  .counter { animation: counter 1.15s .2s both; }
+  .loadBike { animation: load-bike .85s .2s both; }
+  .ride { animation: ride 1.7s ease-in-out; }
+  .spin { animation: spin 1.7s ease-in-out; }
+
+  /* The bar drives the tour, keeping pause and resume in sync with the scene. */
+  .progress {
+    position: absolute;
+    inset: auto 0 0;
+    height: 3px;
+    background: #6154ed;
+    transform-origin: left;
+    animation: progress 3.4s linear both;
+  }
+  .paused * { animation-play-state: paused; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wrap { display: none; }
+}
+
+@keyframes progress { from { transform: scaleX(0); } }
+@keyframes wrap {
+  to { opacity: 0; transform: translate(52px, 10px); }
+}
+@keyframes load-bike {
+  from { opacity: 0; transform: translate(-132px, 61px); }
+  60% { transform: translate(-39px, -23px) rotate(-5deg); }
+  88% { transform: translateY(3px); }
+}
+@keyframes counter {
+  from { opacity: 0; transform: translateX(-200px); }
+  55% { opacity: 1; transform: translate(-84px, -31px) rotate(8deg); }
+  87% { transform: translateY(3px); }
+}
+@keyframes load {
+  from { transform: translateY(-78px) rotate(-7deg); }
+  68% { transform: translateY(5px); }
+}
+@keyframes pop {
+  from { transform: scale(0); }
+  65% { transform: scale(1.15); }
+  to { transform: scale(1); }
+}
+@keyframes drift { from { transform: translateX(-15px); } }
+@keyframes travel { from { stroke-dashoffset: 84; } }
+@keyframes feed {
+  0%, 14% { transform: translateY(0); }
+  42%, 48% { transform: translateY(18px); }
+  80%, 92% { transform: translateY(49px); }
+  93% { opacity: 0; }
+  100% { opacity: 1; }
+}
+@keyframes print {
+  0%, 13% { transform: translateY(-58px); }
+  42%, 48% { transform: translateY(-32px); }
+  85%, 100% { transform: translateY(0); }
+}
+@keyframes blink { 50% { opacity: .15; } }
+@keyframes pack {
+  from { opacity: 0; transform: translate(-95px, 7px); }
+  42% { transform: translate(-45px, -21px) rotate(7deg); }
+  70% { transform: translateY(2px); }
+  85% { transform: translateY(-3px); }
+}
+@keyframes ride {
+  from { transform: translateX(-144px); }
+  48% { transform: translate(-78px, -3px); }
+  to { transform: translateX(0); }
+}
+@keyframes spin { to { transform: rotate(540deg); } }

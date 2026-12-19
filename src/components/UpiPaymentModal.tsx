@@ -1,22 +1,24 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { X, Loader2, IndianRupee, ShieldCheck, Store, RefreshCw } from "lucide-react";
+import { X, ArrowRight, Loader2, IndianRupee, ShieldCheck, Store, RefreshCw } from "lucide-react";
 import { inr } from "@/lib/pricing";
 import { fetchOrder } from "@/lib/api";
 import { checkPayment, fetchPaymentConfig, launchCheckout } from "@/lib/payments";
+import { PrintMachine } from "./journey/PrintScene";
 import { ManualUpiPayment } from "./ManualUpiPayment";
 import type { Order } from "@/types/print";
 import type { PaymentConfig } from "@/types/payments";
 
 interface Props {
   order: Order;
+  justPlaced?: boolean;
   onClose: () => void;
   onConfirmed: (order: Order) => void;
 }
 
 /** Online checkout is server-verified. Cash and direct UPI require the shop's confirmation. */
-export function UpiPaymentModal({ order, onClose, onConfirmed }: Props) {
+export function UpiPaymentModal({ order, justPlaced, onClose, onConfirmed }: Props) {
   const [config, setConfig] = useState<PaymentConfig | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -88,6 +90,17 @@ export function UpiPaymentModal({ order, onClose, onConfirmed }: Props) {
         <button onClick={onClose} aria-label="Close" className="absolute top-3 right-3 grid place-items-center size-8 rounded-full hover:bg-slate-100 text-slate-500">
           <X className="size-4.5" />
         </button>
+        {justPlaced && (
+          <div className="mb-3 mr-5 flex items-center gap-3 text-left">
+            <svg viewBox="18 0 218 198" aria-hidden="true" className="w-16 shrink-0"><PrintMachine stage="placed" /></svg>
+            <div>
+              <p className="font-display font-extrabold tracking-tight text-slate-900">Order placed</p>
+              <button type="button" onClick={onClose} className="inline-flex items-center gap-1 py-1 text-xs font-bold text-indigo-700 hover:underline">
+                View order journey <ArrowRight className="size-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         <h2 id="payment-title" className="text-[11px] font-bold uppercase tracking-widest text-slate-400">Complete payment</h2>
         <p className="mt-1 font-mono text-3xl font-extrabold">{inr(order.totalAmount)}</p>
         <p className="text-xs text-slate-500 mt-0.5">Order <span className="font-mono font-bold text-slate-700">#{order.orderNumber}</span></p>

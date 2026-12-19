@@ -1,11 +1,11 @@
 "use client";
 
-import { use, useEffect, useMemo, useState } from "react";
+import { use, useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { motion } from "framer-motion";
 import {
-  Check, Clock, IndianRupee, Loader2, MapPin, Bike, Store, Lock,
-  Smartphone, Printer, Flame, ShieldOff, ArrowLeft, Copy, CheckCheck, Timer, MessageCircle, AlertCircle, KeyRound,
+  IndianRupee, Loader2, Bike, Store, Lock,
+  ShieldOff, ArrowLeft, Copy, CheckCheck, Timer, MessageCircle, AlertCircle, KeyRound,
 } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
@@ -13,15 +13,8 @@ import { ApiError, fetchOrder, recoverOrderAccess } from "@/lib/api";
 import { orderShareText, whatsappNumber } from "@/lib/customer";
 import { UpiPaymentModal } from "@/components/UpiPaymentModal";
 import { inr, inrShort, BINDING_LABELS, PAPER_LABELS } from "@/lib/pricing";
+import { OrderJourney } from "@/components/journey/OrderJourney";
 import type { Order } from "@/types/print";
-
-const STEPS = [
-  { key: "uploaded", label: "Uploaded", sub: "Files received securely" },
-  { key: "paid", label: "Paid", sub: "Payment confirmed" },
-  { key: "printing", label: "Printing Now", sub: "On the press" },
-  { key: "ready", label: "Ready for Pickup", sub: "Come to the counter" },
-  { key: "collected", label: "Collected & Purged", sub: "Uploaded files deleted" },
-] as const;
 
 export default function OrderClient({ params }: { params: Promise<{ orderNumber: string }> }) {
   const { orderNumber } = use(params);
@@ -78,13 +71,6 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
     } finally { setRecovering(false); }
   }
 
-  const stepIdx = useMemo(() => {
-    if (!order) return -1;
-    if (order.orderStatus === "collected") return 4;
-    if (order.orderStatus === "ready") return 3;
-    if (order.orderStatus === "printing") return 2;
-    return order.paymentStatus === "paid" ? 1 : 0;
-  }, [order]);
   const allPurged = order ? order.items.every(item => item.isFilePurged) : false;
   async function copyPin() {
     if (!order?.pickupPin) return;
@@ -114,8 +100,9 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
   );
 
   const paid = order.paymentStatus === "paid";
+  const delivery = order.fulfillmentType === "delivery";
   const statusBadge =
-    order.orderStatus === "collected" ? { text: "COLLECTED", cls: "bg-slate-900 text-white" }
+    order.orderStatus === "collected" ? { text: delivery ? "DELIVERED" : "COLLECTED", cls: "bg-slate-900 text-white" }
     : order.orderStatus === "ready" ? { text: "READY", cls: "bg-[#10B981] text-white" }
     : order.orderStatus === "printing" ? { text: "PRINTING", cls: "bg-[#4F46E5] text-white" }
     : paid ? { text: "PAID", cls: "bg-[#10B981]/10 text-emerald-700 border border-emerald-300" }
@@ -130,11 +117,18 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
         </Link>
         <p className="text-[11px] font-bold text-slate-400 inline-flex items-center gap-1.5">
           <span className="relative grid place-items-center">
-            <span className="size-1.5 rounded-full bg-emerald-500" />
-            <span className="absolute size-1.5 rounded-full bg-emerald-500 dot-ping" />
+            <span className={`size-1.5 rounded-full ${error ? "bg-amber-500" : "bg-emerald-500"}`} />
+            {!error && <span className="absolute size-1.5 rounded-full bg-emerald-500 dot-ping motion-reduce:hidden" />}
           </span> {error ? "Updates paused · retrying" : "Live updates"}
         </p>
       </div>
+
+      <OrderJourney order={order} />
+      {!paid && (
+        <button type="button" onClick={() => setPaymentOpen(true)} className="w-full rounded-2xl bg-[#4F46E5] hover:bg-[#4338CA] text-white font-bold py-3 inline-flex items-center justify-center gap-2">
+          <IndianRupee className="size-5" /> Payment options · {inrShort(order.totalAmount)}
+        </button>
+      )}
 
       {/* Boarding-pass ticket */}
       <motion.section initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
@@ -142,16 +136,15 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
         <div className="bg-gradient-to-r from-[#4F46E5] to-violet-600 text-white px-5 py-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-indigo-200">Pickup pass</p>
-              <p className="font-mono text-xl font-extrabold mt-0.5 truncate">#{order.orderNumber}</p>
-              <p className="text-xs text-indigo-100 inline-flex items-center gap-1.5 mt-1 min-w-0">
-                {order.fulfillmentType === "pickup"
-                  ? <><Store className="size-3.5 shrink-0" /> <span className="truncate">{order.hubName ?? "Print hub"}</span></>
-                  : <><Bike className="size-3.5 shrink-0" /> <span className="truncate">{order.deliveryAddress}</span></>}
-              </p>
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-indigo-200">{delivery ? "Delivery" : "Pickup"} pass</p>
+              <p className="font-mono text-base min-[375px]:text-xl font-extrabold mt-0.5">#{order.orderNumber}</p>
             </div>
             <span className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-extrabold tracking-wide ${statusBadge.cls}`}>{statusBadge.text}</span>
           </div>
+          <p className="mt-1 flex items-start gap-1.5 text-xs leading-relaxed text-indigo-100">
+            {delivery ? <Bike className="mt-0.5 size-3.5 shrink-0" /> : <Store className="mt-0.5 size-3.5 shrink-0" />}
+            <span className="wrap-anywhere">{delivery ? order.deliveryAddress : order.hubName ?? "Print hub"}</span>
+          </p>
         </div>
 
         {/* Perforation */}
@@ -164,25 +157,26 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
         <div className="px-5 pb-5">
           <div className="flex flex-col sm:flex-row items-center gap-5">
             <div className="flex-1 w-full text-center sm:text-left">
-              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
-                {order.fulfillmentType === "delivery" ? "Delivery secret code — give this to the agent" : "Your pickup secret code"}
-              </p>
-              {order.pickupPin ? (
-                <button type="button" onClick={copyPin} className="group inline-flex items-center gap-2 mt-1" aria-label="Copy secret code">
-                  <span className="font-mono text-5xl sm:text-6xl font-extrabold tracking-[0.18em] text-slate-900">
-                    {order.pickupPin.split("").join(" ")}
-                  </span>
-                  {copied ? <CheckCheck className="size-5 text-emerald-600" /> : <Copy className="size-5 text-slate-300 group-hover:text-slate-500 transition" />}
-                </button>
-              ) : (
-                <p className="mt-2 text-slate-400 font-semibold inline-flex items-center gap-2"><Lock className="size-5" /> PIN visible only on the customer’s private pass</p>
-              )}
-              {!paid && order.pickupPin && <p className="mt-2 text-xs font-bold text-amber-700">Save this PIN to reopen your order later. Printing starts after payment.</p>}
-              <p className="mt-2 text-xs text-slate-500">
-                {order.fulfillmentType === "delivery"
-                  ? "Tell this code only to your delivery agent. They enter it on the site to confirm you received the right order — wrong codes lock after 3 tries."
-                  : "Show this code (or QR) at the counter. The shop enters it on the site to hand over your prints — never share it with strangers."}
-              </p>
+              {order.orderStatus !== "collected" && <>
+                <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
+                  {delivery ? "Your delivery PIN" : "Your pickup secret code"}
+                </p>
+                {order.pickupPin ? (
+                  <button type="button" onClick={copyPin} className="group inline-flex items-center gap-2 mt-1" aria-label="Copy secret code">
+                    <span className="whitespace-nowrap font-mono text-4xl min-[390px]:text-5xl sm:text-6xl font-extrabold tracking-[0.12em] text-slate-900">
+                      {order.pickupPin.split("").join(" ")}
+                    </span>
+                    {copied ? <CheckCheck className="size-5 text-emerald-600" /> : <Copy className="size-5 text-slate-300 group-hover:text-slate-500 transition" />}
+                  </button>
+                ) : (
+                  <p className="mt-2 text-slate-400 font-semibold inline-flex items-center gap-2"><Lock className="size-5" /> PIN visible only on the customer’s private pass</p>
+                )}
+                <p className="mt-2 text-xs text-slate-500">
+                  {delivery
+                    ? "Give the agent this PIN only when you receive your prints. Three incorrect attempts lock handover."
+                    : "Show this code (or QR) at the counter. The shop enters it on the site to hand over your prints — never share it with strangers."}
+                </p>
+              </>}
               <div className="mt-3 flex flex-wrap justify-center sm:justify-start gap-2">
                 <a href={`https://wa.me/${whatsappNumber(order.customerPhone)}?text=${encodeURIComponent(orderShareText({ ...order, pickupPin: order.pickupPin || undefined }))}`}
                   target="_blank" rel="noreferrer"
@@ -199,10 +193,10 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
                 <span className="font-mono font-bold text-slate-800">{inr(order.totalAmount)}</span>
               </div>
             </div>
-            <div className="shrink-0">
+            {order.orderStatus !== "collected" && <div className="shrink-0">
               {qr ? <Image unoptimized width={144} height={144} src={qr} alt={`QR code for order ${order.orderNumber}`} className="size-36 rounded-2xl border border-[#E2E8F0] bg-white p-1.5" />
                 : <div className="size-36 grid place-items-center rounded-2xl bg-slate-100 text-slate-400 text-[10px]">QR unavailable</div>}
-            </div>
+            </div>}
           </div>
 
           {/* Items */}
@@ -225,48 +219,6 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
           </div>
         </div>
       </motion.section>
-
-      {/* Payment */}
-      {!paid && (
-        <section className="rounded-2xl bg-white border border-amber-200 shadow-sm p-4 space-y-3">
-          <h2 className="font-display font-extrabold inline-flex items-center gap-2"><Smartphone className="size-5 text-amber-600" /> Complete payment to start printing</h2>
-          <p className="text-sm text-slate-600">Pay <strong className="font-mono">{inr(order.totalAmount)}</strong> securely online, or arrange payment with the shop. Your status updates after payment is verified.</p>
-          <button onClick={() => setPaymentOpen(true)} className="w-full rounded-2xl bg-[#4F46E5] hover:bg-[#4338CA] text-white font-bold py-3 inline-flex items-center justify-center gap-2">
-            <IndianRupee className="size-5" /> Payment options · {inrShort(order.totalAmount)}
-          </button>
-        </section>
-      )}
-
-      {/* 5-step stepper */}
-      <section className="rounded-2xl bg-white border border-[#E2E8F0] shadow-sm p-4">
-        <h2 className="font-display font-extrabold inline-flex items-center gap-2 mb-4"><Flame className="size-5 text-[#4F46E5]" /> Live progress</h2>
-        <ol className="relative">
-          {STEPS.map((s, i) => {
-            const done = i < stepIdx, current = i === stepIdx;
-            const isPrinting = current && s.key === "printing";
-            const isReady = current && s.key === "ready";
-            return (
-              <li key={s.key} className="relative flex gap-3 pb-6 last:pb-0 min-w-0">
-                {i < STEPS.length - 1 && (
-                  <span className={`absolute left-[15px] top-8 bottom-0 w-0.5 ${done ? "bg-[#10B981]" : "bg-slate-200"}`} />
-                )}
-                <span className={`relative z-10 grid place-items-center size-8 rounded-full border-2 shrink-0 transition-colors ${
-                  done ? "bg-[#10B981] border-[#10B981] text-white"
-                  : current ? (isReady ? "bg-[#10B981] border-[#10B981] text-white pulse-ready" : "bg-[#4F46E5] border-[#4F46E5] text-white pulse-printing")
-                  : "bg-white border-slate-200 text-slate-300"}`}>
-                  {done ? <Check className="size-4" /> : current ? (s.key === "collected" ? <ShieldOff className="size-4" /> : <Printer className="size-4" />) : <Clock className="size-4" />}
-                </span>
-                <div className="min-w-0 pt-0.5">
-                  <p className={`text-sm font-bold ${done || current ? "text-slate-900" : "text-slate-400"}`}>{s.key === "ready" && order.fulfillmentType === "delivery" ? "Ready for delivery" : s.key === "collected" && !allPurged ? "Collected" : s.label}</p>
-                  <p className="text-[11px] text-slate-500">{s.key === "ready" && order.fulfillmentType === "delivery" ? "Your order is being prepared for delivery" : s.key === "collected" && !allPurged ? "Document cleanup is pending" : s.sub}</p>
-                  {isPrinting && <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-indigo-50 text-[#4F46E5] border border-indigo-200 px-2 py-0.5 text-[10px] font-bold">Press running…</span>}
-                  {isReady && <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-emerald-600 text-white px-2 py-0.5 text-[10px] font-bold"><MapPin className="size-3" /> {order.fulfillmentType === "delivery" ? "Ready for the delivery agent" : "Collect now"}</span>}
-                </div>
-              </li>
-            );
-          })}
-        </ol>
-      </section>
 
       {/* Purge / privacy banner */}
       {order.orderStatus === "collected" ? (

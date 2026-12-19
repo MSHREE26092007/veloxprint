@@ -10,7 +10,10 @@ import { inr } from "@/lib/pricing";
 import type { Order } from "@/types/print";
 
 function statusLabel(order: Order): string {
-  if (order.orderStatus === "collected") return order.items.every(item => item.isFilePurged) ? "Collected · files deleted" : "Collected · cleanup pending";
+  if (order.orderStatus === "collected") {
+    const label = order.fulfillmentType === "delivery" ? "Delivered" : "Collected";
+    return label + (order.items.every(item => item.isFilePurged) ? " · files deleted" : " · cleanup pending");
+  }
   if (order.orderStatus === "ready") return order.fulfillmentType === "delivery" ? "Ready for delivery" : "Ready for pickup";
   if (order.orderStatus === "printing") return "Printing now";
   return order.paymentStatus === "paid" ? "Paid · in queue" : "Payment pending";

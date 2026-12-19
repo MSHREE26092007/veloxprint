@@ -66,7 +66,7 @@ export function ViewTabs() {
   const onOrder = pathname.startsWith("/order/");
   const tabs = [
     { href: "/", label: "Order Print", short: "Print", icon: Printer, active: pathname === "/" },
-    { href: activeOrder ? `/order/${encodeURIComponent(activeOrder)}` : "/track", label: "Pickup Pass", short: "Pass", icon: Ticket, active: onOrder, live: Boolean(activeOrder) },
+    { href: activeOrder ? `/order/${encodeURIComponent(activeOrder)}` : "/track", label: "Order Pass", short: "Pass", icon: Ticket, active: onOrder, live: Boolean(activeOrder) },
     { href: "/payment", label: "Payment", short: "Pay", icon: Wallet, active: pathname.startsWith("/payment") },
     { href: "/help", label: "Help · Track", short: "Help", icon: LifeBuoy, active: pathname.startsWith("/help") || pathname.startsWith("/track") },
   ];
