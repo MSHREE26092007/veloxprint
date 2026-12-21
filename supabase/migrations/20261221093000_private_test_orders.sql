@@ -1,6 +1,6 @@
 -- Only the operator-authorized test route calls this service-role function.
 -- Customer checkout retains its original availability check.
-CREATE FUNCTION public.velox_create_test_order(p_order jsonb, p_items jsonb)
+CREATE OR REPLACE FUNCTION public.velox_create_test_order(p_order jsonb, p_items jsonb)
 RETURNS uuid LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
 AS $function$
 declare
