@@ -6,7 +6,7 @@ import { normalizePhone, phoneLookupVariants } from "@/lib/customer";
 import type { Order, OrderItem, PrintHub } from "@/types/print";
 import type { OtpVerdict } from "@/lib/otp";
 import type { PaymentConfirmation } from "./orders";
-import { acceptsOrders, isSampleHub } from "@/lib/hubs";
+import { acceptsOrders, allowsPrivateTest, isSampleHub } from "@/lib/hubs";
 import { ApiError, verifyReviewedTotal } from "./http";
 
 /** SQLite is loaded only in local mode; importing this module never opens a database on disk. */
@@ -190,6 +190,8 @@ export async function recoverOrderAccessDb(number: string, phone: string, pin: s
 }
 
 export interface CreateInput {
+  /** Set only after server verification of an operator-issued test pass. */
+  operatorTest?: boolean;
   accessTokenHash: string; customerName: string; customerPhone: string; hubId: string | null;
   fulfillmentType: Order["fulfillmentType"]; deliveryAddress: string | null;
   expectedTotalPaise?: number;
@@ -210,7 +212,8 @@ export async function createOrderDb(input: CreateInput, checkoutId?: string): Pr
     throw new ApiError("Every print item must have a matching document upload");
   }
   const pickupPin = String(randomInt(1000, 10_000));
-  const number = () => `VP-${randomInt(10_000_000, 100_000_000)}`;
+  const test = input.operatorTest === true;
+  const number = () => `${test ? "VP-TEST-" : "VP-"}${randomInt(10_000_000, 100_000_000)}`;
   if (mode === "local") {
     const local = await import("./orders");
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -220,8 +223,10 @@ export async function createOrderDb(input: CreateInput, checkoutId?: string): Pr
     throw new Error("Could not allocate an order number");
   }
   const sb = await service();
-  const hubs = await listHubs();
-  if (!hubs.some(h => h.id === input.hubId && acceptsOrders(h) && (process.env.NODE_ENV !== "production" || !isSampleHub(h)))) throw new ApiError("Select an available print hub", 409);
+  const hubs = await listHubs(test);
+  if (!hubs.some(h => h.id === input.hubId && (test ? allowsPrivateTest(h) :
+    acceptsOrders(h) && (process.env.NODE_ENV !== "production" || !isSampleHub(h)))))
+    throw new ApiError("Select an available print hub", 409);
   const rates = await getRatesDb();
   const bill = computeBill(normalized.items, input.fulfillmentType, rates.gstPercent > 0, rates);
   if (!Number.isFinite(bill.total) || bill.total < 0 || bill.total > 9_999_999) {
@@ -254,7 +259,7 @@ export async function createOrderDb(input: CreateInput, checkoutId?: string): Pr
     }));
     for (let attempt = 0; attempt < 3; attempt++) {
       cleanupSafe = false; // A transport timeout does not prove the transaction rolled back.
-      const { error } = await sb.rpc("velox_create_order", { p_order: order, p_items: items });
+      const { error } = await sb.rpc(test ? "velox_create_test_order" : "velox_create_order", { p_order: order, p_items: items });
       if (error?.code && /^(22|23|P0)/.test(error.code)) cleanupSafe = true;
       if (error?.code === "23505" && error.message.includes("order_number") && attempt < 2) { order.order_number = number(); continue; }
       fail(error); committed = true; break;

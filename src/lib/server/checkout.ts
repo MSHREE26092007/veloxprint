@@ -13,7 +13,7 @@ type Draft = Omit<CreateInput, "accessTokenHash">;
  */
 function checkoutIdentity(key: string, draft: Draft) {
   const secret = Buffer.from(key, "hex");
-  const bytes = createHmac("sha256", secret).update("velox-order-id-v1").digest();
+  const bytes = createHmac("sha256", secret).update(draft.operatorTest ? "velox-test-id-v1" : "velox-order-id-v1").digest();
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const hex = bytes.toString("hex", 0, 16);
@@ -25,7 +25,7 @@ function checkoutIdentity(key: string, draft: Draft) {
     items: draft.items.map(item => ({ ...item, id: undefined })),
     files: draft.files.map(file => createHash("sha256").update(file.bytes).digest("hex")),
   });
-  const token = createHmac("sha256", secret).update("velox-order-access-v1:").update(content).digest("base64url");
+  const token = createHmac("sha256", secret).update(draft.operatorTest ? "velox-test-access-v1:" : "velox-order-access-v1:").update(content).digest("base64url");
   return { id, token, hash: hashOrderAccess(token) };
 }
 

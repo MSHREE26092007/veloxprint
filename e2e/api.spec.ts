@@ -108,7 +108,7 @@ test("rejects missing documents, bad prices, and closed shops", async ({ request
   expect((await stale.json()).error).toContain("total has changed");
   await request.patch("/api/hubs", { headers: ADMIN, data: { id: hub.id, store_status: "closed" } });
   const closed = await request.post("/api/orders/create", { multipart: {
-    meta: JSON.stringify(meta), "file_client-1": { name: "test.pdf", mimeType: "application/pdf", buffer: await pdfBytes() },
+    meta: JSON.stringify({ ...meta, operatorTest: true }), "file_client-1": { name: "test.pdf", mimeType: "application/pdf", buffer: await pdfBytes() },
   } });
   expect(closed.status(), await closed.text()).toBe(409);
 });
