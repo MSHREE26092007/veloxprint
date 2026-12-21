@@ -23,7 +23,7 @@ const NEXT: Record<"queued" | "printing" | "ready", { label: string; next: Order
   printing: { label: "Mark Ready", next: "ready", cls: "bg-[#10B981] hover:bg-emerald-600" },
   ready: undefined,
 };
-type OrderFilter = "all" | "payment" | "approval" | "printing" | "ready" | "history";
+type OrderFilter = "all" | "proof" | "payment" | "approval" | "printing" | "ready" | "history";
 
 function beep() {
   try {
@@ -182,7 +182,7 @@ export default function AdminQueuePage() {
     const current = () => generation === authSequence.current && secret === getAdminSecret();
     setBusyId(order.id); setError(null);
     try {
-      const updated = await markPaid(order.id, reference);
+      const updated = await markPaid(order.id, reference, order.upiProof?.version);
       if (!current()) return;
       setOrders(previous => previous.map(existing => existing.id === updated.id ? updated : existing));
       setPaymentConfirmation(null);
@@ -222,14 +222,16 @@ export default function AdminQueuePage() {
   const active = orders.filter(o => o.orderStatus !== "collected");
   const done = orders.filter(o => o.orderStatus === "collected");
   const awaitingPayment = active.filter(order => order.paymentStatus !== "paid");
+  const proofs = awaitingPayment.filter(order => order.upiProof);
   const awaitingApproval = active.filter(order => order.paymentStatus === "paid" && order.orderStatus === "queued");
   const printing = active.filter(order => order.orderStatus === "printing");
   const readyOrders = active.filter(order => order.orderStatus === "ready");
-  const filteredActive = filter === "payment" ? awaitingPayment : filter === "approval" ? awaitingApproval :
+  const filteredActive = filter === "proof" ? proofs : filter === "payment" ? awaitingPayment : filter === "approval" ? awaitingApproval :
     filter === "printing" ? printing : filter === "ready" ? readyOrders : filter === "history" ? [] : active;
   const filters: { value: OrderFilter; label: string; count: number }[] = [
     { value: "all", label: "All orders", count: orders.length },
     { value: "payment", label: "Awaiting payment", count: awaitingPayment.length },
+    { value: "proof", label: "UPI proofs", count: proofs.length },
     { value: "approval", label: "Awaiting approval", count: awaitingApproval.length },
     { value: "printing", label: "Printing", count: printing.length },
     { value: "ready", label: "Ready", count: readyOrders.length },
@@ -451,7 +453,7 @@ export default function AdminQueuePage() {
                   {o.paymentStatus !== "paid" && (
                     <button type="button" disabled={busyId !== null} onClick={() => { setError(null); setPaymentConfirmation(o); }}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-3.5 py-2.5 text-xs font-bold disabled:opacity-50 transition">
-                      <Wallet className="size-3.5" /> Confirm payment
+                      <Wallet className="size-3.5" /> {o.upiProof ? "Review UPI proof" : "Confirm payment"}
                     </button>
                   )}
                   {action ? (
@@ -480,7 +482,7 @@ export default function AdminQueuePage() {
         {!searching && (filter === "history" ? !done.length : !filteredActive.length && !(filter === "all" && done.length)) && (
           <div className="col-span-full rounded-2xl border-2 border-dashed border-slate-200 bg-white p-10 text-center text-slate-400">
             <Printer className="size-10 mx-auto mb-2 text-slate-300" />
-            <p className="font-display font-bold text-slate-600">{activeSearch ? "No orders match this view" : filter === "approval" ? "No orders awaiting approval" : filter === "payment" ? "No payments awaiting confirmation" : filter === "printing" ? "No orders are printing" : filter === "ready" ? "No orders ready for handover" : filter === "history" ? "No completed orders loaded" : "No orders yet"}</p>
+            <p className="font-display font-bold text-slate-600">{activeSearch ? "No orders match this view" : filter === "approval" ? "No orders awaiting approval" : filter === "proof" ? "No UPI proofs awaiting review" : filter === "payment" ? "No payments awaiting confirmation" : filter === "printing" ? "No orders are printing" : filter === "ready" ? "No orders ready for handover" : filter === "history" ? "No completed orders loaded" : "No orders yet"}</p>
             <p className="text-xs mt-1">{activeSearch ? "Check the order number or phone, or choose another filter." : filter === "all" ? "New customer orders appear here automatically." : "Use search to find an older order, or choose another view."}</p>
             {filter !== "all" && <button type="button" onClick={() => setFilter("all")} className="mt-3 text-xs font-bold text-indigo-600">Show all orders</button>}
           </div>
@@ -508,7 +510,7 @@ export default function AdminQueuePage() {
       )}
 
       <AnimatePresence>
-        {paymentConfirmation && <PaymentConfirmationModal key={paymentConfirmation.id} order={paymentConfirmation} onClose={() => setPaymentConfirmation(null)} onConfirm={reference => markPaidAction(paymentConfirmation, reference)} />}
+        {paymentConfirmation && <PaymentConfirmationModal key={paymentConfirmation.id + (paymentConfirmation.upiProof?.version ?? "")} order={paymentConfirmation} onClose={() => setPaymentConfirmation(null)} onConfirm={reference => markPaidAction(paymentConfirmation, reference)} />}
         {detailsOrder && <OrderDetailsModal order={detailsOrder} onClose={() => setDetailsOrder(null)} onDownload={openFile} downloadId={downloadId} error={error} />}
         {hubEditor && <HubEditor hub={hubEditor === "new" ? null : hubEditor} onClose={() => setHubEditor(null)} onSaved={async () => { setHubEditor(null); await load(); }} />}
         {handover && <HandoverModal order={handover} onClose={() => setHandover(null)} onComplete={completeHandover} />}

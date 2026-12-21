@@ -287,3 +287,82 @@ describe("payment, fulfilment and deletion", () => {
     }
   });
 });
+
+describe("private UPI proofs", () => {
+  it("checks access, replaces the linked image and requires the exact reviewed version before approval", async () => {
+    const { NextRequest } = await import("next/server");
+    const { default: sharp } = await import("sharp");
+    const { GET, POST } = await import("@/app/api/orders/upi-proof/route");
+    const { POST: verify } = await import("@/app/api/orders/verify-upi/route");
+    const { presentOrder } = await import("@/lib/server/http");
+    const { purgeUnlinkedProofs } = await import("@/lib/server/upi-proof");
+    const { newOrderAccess } = await import("@/lib/server/guard");
+    const customer = newOrderAccess();
+    const order = await repo.createOrderDb({ ...input(), accessTokenHash: customer.hash });
+    const second = await repo.createOrderDb(input());
+    const admin = { "x-velox-admin": randomUUID() };
+    vi.stubEnv("ADMIN_SECRET", admin["x-velox-admin"]);
+    vi.stubEnv("PAYMENTS_PROVIDER", "manual");
+    const pass = { "x-velox-order": customer.token };
+    const endpoint = "http://localhost/api/orders/upi-proof?orderId=" + order.id;
+    const image = await sharp({ create: { width: 180, height: 300, channels: 3, background: "blue" } })
+      .withExif({ IFD0: { Artist: "Private name" } }).jpeg().toBuffer();
+    const upload = (previous?: string, id = "upi_987654", bytes = image, headers: Record<string, string> = pass) => {
+      const body = new FormData();
+      body.set("transactionId", id);
+      body.set("screenshot", new Blob([new Uint8Array(bytes)], { type: "image/jpeg" }), "private-name.jpg");
+      if (previous) body.set("previousVersion", previous);
+      return POST(new NextRequest(endpoint, { method: "POST", body, headers }));
+    };
+    const read = (version: string, headers: Record<string, string> = admin) =>
+      GET(new NextRequest(endpoint + "&version=" + version, { headers }));
+    const confirm = (proofVersion?: string, orderId = order.id, paymentRef = "UPI:upi_987654") =>
+      verify(new NextRequest("http://localhost/api/orders/verify-upi", {
+        method: "POST", headers: { ...admin, "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId, proofVersion, paymentRef }),
+      }));
+    expect((await upload(undefined, undefined, image, {})).status).toBe(401);
+    expect((await upload(undefined, undefined, image, { "x-velox-order": newOrderAccess().token })).status).toBe(404);
+    expect((await upload(undefined, "123")).status).toBe(400);
+    expect((await upload(undefined, undefined, Buffer.from("not a jpeg"))).status).toBe(415);
+    expect((await upload(undefined, undefined, image.subarray(0, 40))).status).toBe(400);
+    expect((await upload(undefined, undefined, Buffer.alloc(4 * 1024 * 1024 + 1))).status).toBe(413);
+    const attempts = await Promise.all([upload(), upload()]);
+    expect(attempts.map(response => response.status).sort()).toEqual([200, 409]);
+    const proof = await attempts.find(response => response.ok)!.json();
+    expect(proof.transactionId).toBe("UPI_987654");
+    const pending = (await repo.getOrderDb(order.id))!;
+    expect(presentOrder(pending)).toMatchObject({ upiProof: proof, paymentStatus: "pending", paymentRef: null, paymentId: null });
+    await expect(repo.setOrderStatusDb(order.id, "printing")).rejects.toMatchObject({ status: 409 });
+    expect((await read(proof.version, {})).status).toBe(401);
+    expect((await read(proof.version, pass)).status).toBe(401);
+    const downloaded = await read(proof.version);
+    expect(downloaded.headers.get("Cache-Control")).toContain("no-store");
+    const metadata = await sharp(Buffer.from(await downloaded.arrayBuffer())).metadata();
+    expect(metadata).toMatchObject({ format: "jpeg", width: 180, height: 300 });
+    expect(metadata.exif).toBeUndefined();
+    const folder = path.join(directory, "upi-proofs");
+    const current = () => fs.readdirSync(folder);
+    expect(current()).toEqual([order.id + "_" + proof.version + ".jpg"]);
+    const replacement = await (await upload(proof.version)).json();
+    expect(replacement.version).not.toBe(proof.version);
+    expect((await read(proof.version)).status).toBe(409);
+    expect((await confirm()).status).toBe(409);
+    expect((await confirm(proof.version)).status).toBe(409);
+    expect((await confirm(replacement.version, order.id, "UPI:DIFFERENT")).status).toBe(409);
+    await expect(repo.confirmPayment(order.id, { paymentId: "UPI:OLD", method: "manual", expectedRef: pending.paymentRef }))
+      .rejects.toMatchObject({ status: 409 });
+    expect(current()).toEqual([order.id + "_" + replacement.version + ".jpg"]);
+    fs.writeFileSync(path.join(folder, order.id + "_" + proof.version + ".jpg"), image);
+    for (const key of current()) fs.utimesSync(path.join(folder, key), 1, 1);
+    expect(await purgeUnlinkedProofs()).toBe(0);
+    expect(current()).toEqual([order.id + "_" + replacement.version + ".jpg"]);
+    const response = await confirm(replacement.version);
+    expect(await response.json()).toMatchObject({ paymentId: "UPI:UPI_987654", paymentStatus: "paid", orderStatus: "queued" });
+    expect((await read(replacement.version)).status).toBe(409);
+    expect(current()).toHaveLength(0);
+    expect((await upload()).status).toBe(409);
+    expect((await confirm(undefined, second.id, "UPI:UPI_987654")).status).toBe(409);
+    expect((await repo.getOrderDb(second.id))?.paymentStatus).toBe("pending");
+  });
+});

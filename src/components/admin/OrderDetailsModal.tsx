@@ -7,7 +7,7 @@ import { AdminDialog } from "./AdminDialog";
 
 export function orderStage(order: Order): string {
   if (order.orderStatus === "collected") return "Collected";
-  if (order.paymentStatus !== "paid") return "Awaiting payment";
+  if (order.paymentStatus !== "paid") return order.upiProof ? "UPI proof received" : "Awaiting payment";
   if (order.orderStatus === "queued") return "Awaiting print approval";
   if (order.orderStatus === "printing") return "Printing";
   return "Ready for handover";
@@ -33,6 +33,7 @@ export function OrderDetailsModal({ order, onClose, onDownload, downloadId, erro
         <div><dt className="text-xs text-slate-500">Placed</dt><dd className="mt-0.5 font-semibold">{new Date(order.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" })} IST</dd></div>
         <div><dt className="text-xs text-slate-500">Fulfilment</dt><dd className="mt-0.5 break-words font-semibold">{order.fulfillmentType === "delivery" ? "Delivery" : "Shop pickup"} · {order.hubName ?? "Print hub"}</dd></div>
         {order.deliveryAddress && <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Delivery address</dt><dd className="mt-0.5 whitespace-pre-wrap break-words font-semibold">{order.deliveryAddress}</dd></div>}
+        {order.upiProof && <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Submitted UPI transaction ID · Unverified</dt><dd className="mt-0.5 break-all font-mono text-xs">{order.upiProof.transactionId}</dd></div>}
         {reference && <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Payment reference</dt><dd className="mt-0.5 break-all font-mono text-xs">{reference}</dd></div>}
       </dl>
       <h3 className="mb-2 mt-5 text-sm font-bold">Documents & print instructions</h3>

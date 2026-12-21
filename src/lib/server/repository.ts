@@ -296,8 +296,40 @@ export async function getOrderByPaymentOrder(providerOrderId: string): Promise<O
   const sb = await service(); const { data, error } = await sb.from("orders").select("id").eq("razorpay_order_id", providerOrderId).maybeSingle(); fail(error);
   return data ? getOrderDb(data.id) : null;
 }
+// Compare the exact pending reference in the write itself. Two simultaneous
+// submissions, or an operator confirming an older image, cannot overwrite it.
+async function updatePendingPayment(id: string, previous: string | null, values: {
+  payment_ref: string; payment_status?: "paid"; payment_id?: string; payment_method?: "manual";
+}) {
+  const sb = await service();
+  const query = sb.from("orders").update(values).eq("id", id).eq("payment_status", "pending").eq("order_status", "queued");
+  const match = previous === null ? query.is("payment_ref", null) : query.eq("payment_ref", previous);
+  const { data, error } = await match.select("id").maybeSingle();
+  fail(error, "This payment is already recorded for another order. Check the transaction ID.");
+  return !!data;
+}
+
+export async function saveProofReference(id: string, previous: string | null, reference: string) {
+  if (mode === "local") {
+    const db = (await import("./db")).default;
+    return db.prepare(`UPDATE orders SET payment_ref=?,updated_at=datetime('now')
+      WHERE id=? AND payment_status='pending' AND order_status='queued' AND payment_ref IS ?`)
+      .run(reference, id, previous).changes === 1;
+  }
+  return updatePendingPayment(id, previous, { payment_ref: reference });
+}
+
 export async function confirmPayment(id: string, input: PaymentConfirmation): Promise<Order> {
   if (mode === "local") return (await import("./orders")).confirmPayment(id, input);
+  if (input.method === "manual" && input.expectedRef !== undefined) {
+    const recorded = await updatePendingPayment(id, input.expectedRef, {
+      payment_status: "paid", payment_id: input.paymentId, payment_ref: input.paymentId, payment_method: "manual",
+    });
+    const current = await getOrderDb(id);
+    if (!current || (!recorded && current.paymentId !== input.paymentId))
+      throw new ApiError("Payment details changed. Reopen the order and review the latest proof.", 409);
+    return current;
+  }
   const sb = await service(); const { error } = await sb.rpc("velox_confirm_payment", {
     p_id: id, p_provider_order_id: input.providerOrderId ?? null, p_payment_id: input.paymentId,
     p_method: input.method, p_event_id: input.eventId ?? null,

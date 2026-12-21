@@ -1,6 +1,7 @@
 import { DEFAULT_RATES } from "../src/lib/pricing";
 import { test, expect } from "@playwright/test";
 import QRCode from "qrcode";
+import sharp from "sharp";
 import { ADMIN, orderMeta, pdfBytes, testHub } from "./helpers";
 import type { Order } from "../src/types/print";
 import type { PaymentConfig } from "../src/types/payments";
@@ -48,6 +49,7 @@ test("customer uploads, saves a private pass, and shop completes the order", asy
   await expect.poll(() => page.evaluate(() => localStorage.getItem("velox_order_access_v1"))).toContain(order.id);
   const checkout = page.getByRole("dialog", { name: "Complete payment" });
   await expect(checkout.getByText("Order placed")).toBeVisible();
+  await expect(checkout.getByRole("button", { name: "Paid by UPI? Send proof" })).toBeVisible();
   await checkout.getByRole("button", { name: "View order journey" }).click();
   await expect(page).toHaveURL("/order/" + order.orderNumber);
   const progress = page.getByRole("region", { name: "Order progress" });
@@ -64,6 +66,25 @@ test("customer uploads, saves a private pass, and shop completes the order", asy
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.reload();
   await expect(page.getByRole("button", { name: "Copy secret code" })).toHaveText(order.pickupPin.split("").join(" "));
+
+  if (isMobile) {
+    await page.getByRole("button", { name: /Payment options/ }).click();
+    await checkout.getByRole("button", { name: "Paid by UPI? Send proof" }).click();
+    await checkout.getByLabel("UPI transaction ID").fill("123456789012");
+    const upload = checkout.getByRole("button", { name: "Submit payment proof" });
+    await expect(upload).toBeDisabled();
+    const buffer = await sharp({ create: { width: 380, height: 695, channels: 3, background: "#ededff" } }).png().toBuffer();
+    await checkout.getByLabel("Payment screenshot").setInputFiles({ name: "demo.png", mimeType: "image/png", buffer });
+    await upload.click();
+    const submitted = page.getByRole("dialog", { name: "Payment under review" });
+    await expect(submitted.getByText("Awaiting shop review")).toBeVisible();
+    await expect(submitted.getByText("123456789012")).toBeVisible();
+    await expect(submitted.getByText("Pay at the shop counter")).toHaveCount(0);
+    await page.reload();
+    await expect(progress.getByText("Awaiting shop review")).toBeVisible();
+    await expect(receipt).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /View UPI submission/ })).toBeVisible();
+  }
 
   const operatorContext = await browser.newContext({ baseURL: new URL(page.url()).origin, viewport: page.viewportSize() ?? undefined });
   const operator = await operatorContext.newPage();
@@ -115,17 +136,31 @@ test("customer uploads, saves a private pass, and shop completes the order", asy
 
   const approve = job.getByRole("button", { name: "Approve to print", exact: true });
   await expect(approve).toBeDisabled();
-  await job.getByRole("button", { name: "Confirm payment", exact: true }).click();
+  if (isMobile) {
+    await operator.getByRole("button", { name: /UPI proofs/ }).click();
+    await expect(job.getByText("UPI proof received")).toBeVisible();
+    await operator.getByRole("button", { name: /All orders/ }).click();
+  }
+  await job.getByRole("button", { name: isMobile ? "Review UPI proof" : "Confirm payment", exact: true }).click();
   const payment = operator.getByRole("dialog", { name: `Confirm payment for ${order.orderNumber}` });
   await payment.getByLabel("Payment method").selectOption({ label: "UPI or bank transfer" });
   const confirm = payment.getByRole("button", { name: "Confirm payment received", exact: true });
   await expect(confirm).toBeDisabled();
-  await payment.getByLabel("Payment received in full").check();
-  await expect(confirm).toBeDisabled();
-  await payment.getByLabel("Payment reference", { exact: true }).fill("E2E-UPI-RECEIPT");
-  // Changing the reference requires the operator to acknowledge the checked receipt again.
-  await expect(payment.getByLabel("Payment received in full")).not.toBeChecked();
-  await expect(confirm).toBeDisabled();
+  if (isMobile) {
+    await expect(payment.getByLabel("Payment reference", { exact: true })).toHaveValue("123456789012");
+    const screenshot = payment.getByRole("img", { name: "Customer UPI payment screenshot" });
+    await expect(screenshot).toBeVisible();
+    await expect.poll(() => screenshot.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(380);
+    await payment.getByRole("button", { name: /Enlarge screenshot/ }).click();
+    await payment.getByRole("button", { name: /Collapse screenshot/ }).click();
+  } else {
+    await payment.getByLabel("Payment received in full").check();
+    await expect(confirm).toBeDisabled();
+    await payment.getByLabel("Payment reference", { exact: true }).fill("E2E-UPI-RECEIPT");
+    // Changing the reference requires the operator to acknowledge the checked receipt again.
+    await expect(payment.getByLabel("Payment received in full")).not.toBeChecked();
+    await expect(confirm).toBeDisabled();
+  }
   await payment.getByLabel("Payment received in full").check();
   const paidResponse = operator.waitForResponse(response => response.url().endsWith("/api/orders/verify-upi") && response.request().method() === "POST");
   await confirm.click();

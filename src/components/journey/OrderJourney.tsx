@@ -39,7 +39,7 @@ function journeySteps(method: FulfillmentType) {
 /** A tour never writes to the order. A new live stage remounts the player and ends any tour. */
 export function OrderJourney({ order }: { order: Order }) {
   const stage = currentStage(order);
-  return <Journey key={order.id + stage} method={order.fulfillmentType} live={stage} />;
+  return <Journey key={order.id + stage} method={order.fulfillmentType} live={stage} reviewing={!!order.upiProof} />;
 }
 
 export function JourneyDemo() {
@@ -63,7 +63,7 @@ export function JourneyDemo() {
   );
 }
 
-function Journey({ method, live }: { method: FulfillmentType; live?: Stage }) {
+function Journey({ method, live, reviewing }: { method: FulfillmentType; live?: Stage; reviewing?: boolean }) {
   const steps = journeySteps(method);
   const [tourIndex, setTourIndex] = useState<number | null>(live ? null : 2);
   const [playback, setPlayback] = useState<"idle" | "playing" | "paused">("idle");
@@ -131,9 +131,9 @@ function Journey({ method, live }: { method: FulfillmentType; live?: Stage }) {
         <div aria-live="polite" aria-atomic="true" className="min-w-0 flex-1 basis-36">
           <p className="font-display text-base font-extrabold tracking-tight sm:text-lg">
             {preview && <span className="sr-only">Preview · </span>}
-            {preview ? `Step ${index + 1} · ${step.label}` : step.title}
+            {preview ? `Step ${index + 1} · ${step.label}` : reviewing ? "Awaiting shop review" : step.title}
           </p>
-          <p className="mt-1 text-xs leading-relaxed text-slate-600 sm:text-sm">{preview ? step.tour : step.live}</p>
+          <p className="mt-1 text-xs leading-relaxed text-slate-600 sm:text-sm">{preview ? step.tour : reviewing ? "Your UPI proof is with the shop. Please don’t pay again." : step.live}</p>
         </div>
         <button type="button" onClick={togglePlayback}
           className="inline-flex min-h-10 w-[100px] items-center justify-center gap-1.5 rounded-full bg-indigo-50 px-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 motion-reduce:hidden">

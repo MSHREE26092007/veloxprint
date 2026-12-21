@@ -1,11 +1,12 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { X, ArrowRight, Loader2, IndianRupee, ShieldCheck, Store, RefreshCw } from "lucide-react";
+import { X, ArrowRight, Loader2, IndianRupee, ShieldCheck, Store, RefreshCw, ImageUp, Clock3 } from "lucide-react";
 import { inr } from "@/lib/pricing";
 import { fetchOrder } from "@/lib/api";
 import { checkPayment, fetchPaymentConfig, launchCheckout } from "@/lib/payments";
 import { PrintMachine } from "./journey/PrintScene";
+import { UpiProofForm } from "./UpiProofForm";
 import { ManualUpiPayment } from "./ManualUpiPayment";
 import type { Order } from "@/types/print";
 import type { PaymentConfig } from "@/types/payments";
@@ -14,20 +15,22 @@ interface Props {
   order: Order;
   justPlaced?: boolean;
   onClose: () => void;
+  onProofSubmitted: (order: Order) => void;
   onConfirmed: (order: Order) => void;
 }
 
 /** Online checkout is server-verified. Cash and direct UPI require the shop's confirmation. */
-export function UpiPaymentModal({ order, justPlaced, onClose, onConfirmed }: Props) {
+export function UpiPaymentModal({ order, justPlaced, onClose, onConfirmed, onProofSubmitted }: Props) {
   const [config, setConfig] = useState<PaymentConfig | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [editing, setEditing] = useState(false);
   const [message, setMessage] = useState("");
   const dialog = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
   const confirmed = useRef(false);
-  const callbacks = useRef({ onConfirmed, onClose });
-  useEffect(() => { callbacks.current = { onConfirmed, onClose }; }, [onConfirmed, onClose]);
+  const callbacks = useRef({ onConfirmed, onClose, onProofSubmitted });
+  useEffect(() => { callbacks.current = { onConfirmed, onClose, onProofSubmitted }; }, [onConfirmed, onClose, onProofSubmitted]);
 
   useEffect(() => {
     alive.current = true;
@@ -51,16 +54,21 @@ export function UpiPaymentModal({ order, justPlaced, onClose, onConfirmed }: Pro
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     const timer = window.setInterval(() => {
       fetchOrder(order.id).then(updated => {
-        if (alive.current && !confirmed.current && updated.paymentStatus === "paid") {
+        if (cancelled || !alive.current || confirmed.current) return;
+        if (updated.paymentStatus === "paid") {
           confirmed.current = true;
           callbacks.current.onConfirmed(updated);
+        } else if (updated.upiProof?.version !== order.upiProof?.version) {
+          setEditing(false);
+          callbacks.current.onProofSubmitted(updated);
         }
       }).catch(() => { /* Manual refresh presents errors; polling retries quietly. */ });
     }, 3000);
-    return () => window.clearInterval(timer);
-  }, [order.id]);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [order.id, order.upiProof?.version]);
 
   async function updatePayment(action: "pay" | "check") {
     if (busy || !config) return;
@@ -74,7 +82,8 @@ export function UpiPaymentModal({ order, justPlaced, onClose, onConfirmed }: Pro
       } else {
         setMessage(config.provider === "razorpay"
           ? "Payment is still pending. If money was debited, wait for confirmation and check again before paying."
-          : "The shop has not confirmed payment yet. Show the payment reference at the counter.");
+          : updated.upiProof ? "Your proof is awaiting shop review. Please don’t pay again."
+          : "The shop has not confirmed payment yet. If you paid by UPI, send your proof here.");
       }
     } catch (cause) {
       if (alive.current) setError(cause instanceof Error ? cause.message : "Unable to check payment. Please try again.");
@@ -101,10 +110,29 @@ export function UpiPaymentModal({ order, justPlaced, onClose, onConfirmed }: Pro
             </div>
           </div>
         )}
-        <h2 id="payment-title" className="text-[11px] font-bold uppercase tracking-widest text-slate-400">Complete payment</h2>
+        <h2 id="payment-title" className="text-[11px] font-bold uppercase tracking-widest text-slate-400">{order.upiProof ? "Payment under review" : "Complete payment"}</h2>
         <p className="mt-1 font-mono text-3xl font-extrabold">{inr(order.totalAmount)}</p>
         <p className="text-xs text-slate-500 mt-0.5">Order <span className="font-mono font-bold text-slate-700">#{order.orderNumber}</span></p>
 
+        {order.upiProof && !editing && (
+          <div role="status" className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-left text-amber-950">
+            <p className="flex items-center gap-2 text-sm font-bold"><Clock3 className="size-4" /> Awaiting shop review</p>
+            <p className="mt-2 break-all font-mono text-xs">{order.upiProof.transactionId}</p>
+            <p className="mt-2 text-xs leading-relaxed">Your screenshot was submitted. Please don’t pay again. Your pass will update when the shop confirms receipt.</p>
+          </div>
+        )}
+        {config?.provider === "manual" && !order.razorpayOrderId && order.paymentStatus === "pending" && (
+          editing ? <UpiProofForm key={order.upiProof?.version} order={order}
+            onCancel={() => setEditing(false)}
+            onSubmitted={updated => {
+              if (!alive.current || confirmed.current) return;
+              setEditing(false); setMessage(""); onProofSubmitted(updated); dialog.current?.scrollTo(0, 0);
+            }} /> :
+          <button type="button" onClick={() => { setEditing(true); setMessage(""); setError(""); }}
+            className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-2 py-3 text-sm font-bold text-indigo-800 hover:bg-indigo-100">
+            <ImageUp className="size-4 shrink-0" /> {order.upiProof ? "Replace UPI proof" : "Paid by UPI? Send proof"}
+          </button>
+        )}
         {config?.testMode && config.onlineAvailable && <p className="mt-3 rounded-xl bg-amber-50 p-2 text-xs font-bold text-amber-800">Test payment mode — no real money is collected.</p>}
         {!config && !error && <Loader2 aria-label="Loading payment options" className="mx-auto mt-5 size-6 animate-spin text-indigo-500" />}
         {config?.onlineAvailable && (
@@ -115,17 +143,17 @@ export function UpiPaymentModal({ order, justPlaced, onClose, onConfirmed }: Pro
           </button>
         )}
 
-        {config?.upiId && <ManualUpiPayment upiId={config.upiId} payeeName={config.upiPayeeName ?? "VeloxPrint"}
+        {!editing && !order.upiProof && config?.upiId && <ManualUpiPayment upiId={config.upiId} payeeName={config.upiPayeeName ?? "VeloxPrint"}
           qrImage={config.upiQrImage ?? null} amount={order.totalAmount} orderNumber={order.orderNumber} />}
 
-        <div className="mt-4 rounded-2xl bg-slate-50 border border-slate-200 p-3 text-left">
+        {!editing && !order.upiProof && <div className="mt-4 rounded-2xl bg-slate-50 border border-slate-200 p-3 text-left">
           <p className="inline-flex items-center gap-2 text-sm font-bold text-slate-800"><Store className="size-4" /> Pay at the shop counter</p>
           <p className="mt-1 text-xs text-slate-600">Your order is saved. Quote <strong>{order.orderNumber}</strong> at the counter; printing starts after the shop confirms payment.</p>
-        </div>
-        <button type="button" onClick={() => updatePayment("check")} disabled={busy || !config}
+        </div>}
+        {!editing && <button type="button" onClick={() => updatePayment("check")} disabled={busy || !config}
           className="mt-3 w-full rounded-2xl border-2 border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 font-bold py-3 inline-flex items-center justify-center gap-2 disabled:opacity-60">
           {busy ? <Loader2 className="size-5 animate-spin" /> : <RefreshCw className="size-4" />} Check payment status
-        </button>
+        </button>}
         {error && <p role="alert" className="mt-3 rounded-xl bg-rose-50 p-3 text-xs text-rose-700">{error}</p>}
         {message && <p role="status" className="mt-3 rounded-xl bg-amber-50 p-3 text-xs text-amber-800">{message}</p>}
         <p className="mt-3 text-[11px] text-slate-500 inline-flex items-center gap-1.5">

@@ -53,6 +53,7 @@ export interface Order {
   totalAmount: number;
   paymentStatus: PaymentStatus;
   paymentRef: string | null;
+  upiProof?: { version: string; transactionId: string };
   /** Provider identifiers are never accepted as proof of payment by themselves. */
   razorpayOrderId?: string | null;
   paymentId?: string | null;

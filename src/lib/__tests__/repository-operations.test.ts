@@ -28,6 +28,7 @@ vi.mock("@/lib/supabase/server", () => {
     constructor(private table: string) {}
     select() { return this; }
     update(patch: Row) { this.patch = patch; return this; }
+    is(column: string, value: null) { return this.eq(column, value); }
     eq(column: string, value: unknown) {
       this.filters.push(column === "order_items.is_file_purged"
         ? row => state.items.some(item => item.order_id === row.id && item.is_file_purged === value)
@@ -109,7 +110,7 @@ vi.mock("@/lib/supabase/server", () => {
   };
 });
 
-import { attachPaymentOrder, checkBackendHealthDb, confirmPayment, getOrderDb, listOrdersDb, lookupOrdersDb, purgeExpiredFilesDb, purgeOrderDb } from "@/lib/server/repository";
+import { saveProofReference, attachPaymentOrder, checkBackendHealthDb, confirmPayment, getOrderDb, listOrdersDb, lookupOrdersDb, purgeExpiredFilesDb, purgeOrderDb } from "@/lib/server/repository";
 import { ApiError } from "@/lib/server/http";
 
 function order(options: { phone?: string; createdAt?: string; files?: number } = {}) {
@@ -274,4 +275,21 @@ describe("Storage deletion readiness", () => {
     state.versioning = versioning;
     expect(await checkBackendHealthDb()).toEqual({ ok: true, problems: [] });
   });
+});
+
+it("compares the submitted proof before changing a pending Supabase order", async () => {
+  const { row, id } = order();
+  Object.assign(row, { order_status: "queued", payment_status: "pending" });
+  const ref = "upi-proof-v1:" + "a".repeat(32) + ":987654321098";
+  const updated = ref.replace("aaa", "bbb");
+  expect(await saveProofReference(id, null, ref)).toBe(true);
+  expect(await saveProofReference(id, null, updated)).toBe(false);
+  expect(await saveProofReference(id, ref, updated)).toBe(true);
+  const payment = { method: "manual" as const, paymentId: "UPI:987654321098" };
+  await expect(confirmPayment(id, { ...payment, expectedRef: ref })).rejects.toMatchObject({ status: 409 });
+  expect(row).toMatchObject({ payment_status: "pending", payment_ref: updated });
+  await expect(confirmPayment(id, { ...payment, expectedRef: updated })).resolves.toMatchObject({
+    paymentStatus: "paid", paymentId: payment.paymentId, paymentRef: payment.paymentId, paymentMethod: "manual",
+  });
+  expect(await saveProofReference(id, updated, ref)).toBe(false);
 });
