@@ -87,7 +87,7 @@ async function countPages(file: File, bytes: Buffer, budget: InspectionBudget): 
 }
 
 /** Never trust client page counts, totals, filenames or print option values. */
-export async function validateOrderForm(form: FormData): Promise<Omit<CreateInput, "accessTokenHash"> & { retryKey?: string }> {
+export async function validateOrderForm(form: FormData, testHubId?: string): Promise<Omit<CreateInput, "accessTokenHash" | "operatorTest"> & { retryKey?: string }> {
   const raw = form.get("meta");
   if (typeof raw !== "string" || raw.length > 50_000 || form.getAll("meta").length !== 1)
     throw new ApiError("Order metadata is missing or too large.");
@@ -100,12 +100,12 @@ export async function validateOrderForm(form: FormData): Promise<Omit<CreateInpu
   if (expectedTotalPaise !== undefined && (typeof expectedTotalPaise !== "number"
     || !Number.isSafeInteger(expectedTotalPaise) || expectedTotalPaise < 0))
     throw new ApiError("Review the order total and try again.");
-  const customerName = text(meta.customerName, "Customer name", 100);
-  const customerPhone = normalizePhone(text(meta.customerPhone, "Phone number", 24));
-  if (!/^\d{10}$/.test(customerPhone) || /^(\d)\1{9}$/.test(customerPhone))
+  const customerName = testHubId ? "ADMIN TEST - DO NOT PRINT" : text(meta.customerName, "Customer name", 100);
+  const customerPhone = testHubId ? "N/A" : normalizePhone(text(meta.customerPhone, "Phone number", 24));
+  if (!testHubId && (!/^\d{10}$/.test(customerPhone) || /^(\d)\1{9}$/.test(customerPhone)))
     throw new ApiError("Enter a valid 10-digit phone number.");
-  const fulfillmentType = choice(meta.fulfillmentType, ["pickup", "delivery"] as const, "Collection method");
-  const hubId = text(meta.hubId, "Printing shop", 100);
+  const fulfillmentType = testHubId ? "pickup" : choice(meta.fulfillmentType, ["pickup", "delivery"] as const, "Collection method");
+  const hubId = testHubId ?? text(meta.hubId, "Printing shop", 100);
   const deliveryAddress = fulfillmentType === "delivery" ? text(meta.deliveryAddress, "Delivery address", 500, 10) : null;
   if (!Array.isArray(meta.items) || !meta.items.length || meta.items.length > MAX_FILES)
     throw new ApiError("Choose between 1 and 20 documents.");

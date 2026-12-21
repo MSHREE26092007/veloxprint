@@ -11,6 +11,7 @@ import {
   downloadFile, purgeOrder, getAdminSecret, setAdminSecret, saveHub, ApiError, type Hub,
 } from "@/lib/api";
 import { DEFAULT_RATES, inr, inrShort, BINDING_LABELS, PAPER_LABELS, type Rates } from "@/lib/pricing";
+import { PrivateTestLink } from "@/components/admin/PrivateTestLink";
 import { LaunchChecks } from "@/components/admin/LaunchChecks";
 import { HandoverModal } from "@/components/HandoverModal";
 import { PaymentConfirmationModal } from "@/components/admin/PaymentConfirmationModal";
@@ -289,6 +290,8 @@ export default function AdminQueuePage() {
         <span className="inline-flex items-center gap-1.5"><KeyRound className="size-3.5" /> 3. Verify PIN at handover</span>
       </div>
 
+      <PrivateTestLink hubs={hubs} />
+
       <form onSubmit={event => { event.preventDefault(); void searchOrders(searchInput); }} className="rounded-2xl bg-white border border-slate-200 p-3 space-y-2">
         <label htmlFor="operator-order-search" className="block text-xs font-bold text-slate-600">Find an order by number or phone</label>
         <div className="flex gap-2">
@@ -416,7 +419,7 @@ export default function AdminQueuePage() {
 
                 <div className="flex flex-wrap gap-1.5 px-4 pt-3 text-[10px] font-extrabold">
                   <span className={`rounded-full px-2 py-1 ${ready ? "bg-emerald-50 text-emerald-700" : o.paymentStatus !== "paid" ? "bg-amber-50 text-amber-700" : "bg-indigo-50 text-indigo-700"}`}>{orderStage(o)}</span>
-                  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 ${o.paymentStatus === "paid" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>{o.paymentStatus === "paid" && <CheckCircle2 className="size-3" />}{o.paymentStatus === "paid" ? "Paid" : "Unpaid"}</span>
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 ${o.paymentStatus === "paid" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>{o.paymentStatus === "paid" && <CheckCircle2 className="size-3" />}{o.orderNumber.startsWith("VP-TEST-") ? "Private test · No charge" : o.paymentStatus === "paid" ? "Paid" : "Unpaid"}</span>
                 </div>
                 <div className="px-4 pt-2 text-xs text-slate-600"><strong>{o.fulfillmentType === "delivery" ? "Delivery" : "Pickup"}</strong> · {o.hubName ?? "Print hub"}{o.fulfillmentType === "delivery" && <p className="mt-1 whitespace-pre-wrap">{o.deliveryAddress}</p>}</div>
                 <div className="px-4 py-3 space-y-2">

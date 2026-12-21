@@ -144,6 +144,7 @@ For a **new database**, run all migrations in filename order using Supabase SQL 
 2. supabase/migrations/20261215034643_secure_orders_and_payments.sql
 3. supabase/migrations/20261215042628_fair_document_cleanup_retries.sql
 4. supabase/migrations/20261215051926_pin_updated_at_search_path.sql
+5. supabase/migrations/20261221093000_private_test_orders.sql
 
 For an **existing VeloxPrint database**, run only migrations not already applied. The security migration preserves existing orders and documents, adds private-order access and atomic mutation functions, and removes policies that incorrectly treated every authenticated Supabase user as staff. The cleanup migration adds a retry timestamp and advances the schema version to 3 so repeatedly failing orders cannot monopolize the cleanup batch.
 
@@ -268,3 +269,9 @@ GitHub Actions runs the checks, production build and browser suite on pull reque
 - The server's bounded PDF inspection is tested against the pinned pdf-lib 1.17.1 tokenizer. Review its parser boundaries and run the compressed/malformed-document regressions before upgrading that dependency.
 - Error responses avoid returning credentials, database internals or file storage paths.
 
+
+## Private PDF test while the shop is closed
+
+Keep the real shop inactive and closed. Unlock the queue at `/admin/queue`, choose **Create 15-minute test link** and **Open customer test page**. The configured customer site opens `/test-order` in a separate tab. Keep the link private. Anyone with it can submit one test until it expires. The page removes the pass from the address bar and keeps it in memory. After a reload, generate a new link. Check the queue before repeating an interrupted checkout.
+
+Choose one non-sensitive PDF up to 4 MB, review the regular pickup price and place a ₹0 order. The private storage bucket and queue are real. No payment is collected. The test is tagged with `VP-TEST-` and a zero-value payment flag solely to enter the existing approval workflow. Keep the customer tab open for its pickup PIN. Back in the queue, choose **Approve to print** on the matching number. This updates the status only. To finish and purge the PDF, choose **Mark Ready**, **Complete Handover** and enter the test PIN. Never send a test document to a physical printer.

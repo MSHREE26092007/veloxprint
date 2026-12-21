@@ -7,7 +7,7 @@ import type { Order, OrderItem } from "@/types/print";
 import { computeBill, itemTotal, type Rates } from "@/lib/pricing";
 import { normalizePhone, phoneLookupVariants } from "@/lib/customer";
 import { judgeOtp, nextLock, type OtpVerdict } from "@/lib/otp";
-import { isSampleHub } from "@/lib/hubs";
+import { allowsPrivateTest, isSampleHub } from "@/lib/hubs";
 import { ApiError, verifyReviewedTotal } from "./http";
 
 interface OrderRow {
@@ -111,6 +111,7 @@ export function saveRates(r: Rates) {
 }
 
 export interface CreateOrderInput {
+  operatorTest?: boolean;
   orderNumber: string; pickupPin: string; accessTokenHash: string;
   customerName: string; customerPhone: string; hubId: string | null;
   fulfillmentType: Order["fulfillmentType"]; deliveryAddress: string | null;
@@ -133,7 +134,9 @@ export function createOrder(input: CreateOrderInput, orderId: string = randomUUI
     }
     db.transaction(() => {
       const hub = db.prepare("SELECT name,is_active,store_status FROM print_hubs WHERE id=?").get(input.hubId) as { name: string; is_active: number; store_status: string } | undefined;
-      if (!hub?.is_active || hub.store_status === "closed" || (process.env.NODE_ENV === "production" && isSampleHub(hub))) throw new ApiError("Select an available print hub", 409);
+      if (!hub || (input.operatorTest ? !allowsPrivateTest(hub) :
+        !hub.is_active || hub.store_status === "closed" || (process.env.NODE_ENV === "production" && isSampleHub(hub))))
+        throw new ApiError("Select an available print hub", 409);
       const rates = getRates();
       const bill = computeBill(input.items, input.fulfillmentType, rates.gstPercent > 0, rates);
       if (!Number.isFinite(bill.total) || bill.total < 0 || bill.total > 9_999_999) {
@@ -144,7 +147,11 @@ export function createOrder(input: CreateOrderInput, orderId: string = randomUUI
         fulfillment_type,delivery_address,total_amount,payment_status,order_status)
         VALUES (?,?,?,?,?,?,?,?,?,?,'pending','queued')`)
         .run(orderId, input.orderNumber, input.pickupPin, input.accessTokenHash, input.customerName, input.customerPhone,
-          input.hubId, input.fulfillmentType, input.deliveryAddress, bill.total);
+          input.hubId, input.fulfillmentType, input.deliveryAddress, input.operatorTest ? 0 : bill.total);
+      if (input.operatorTest) {
+        db.prepare("UPDATE orders SET payment_status='paid',payment_ref=? WHERE id=?")
+          .run("TEST ONLY - zero value, no payment taken", orderId);
+      }
       const insert = db.prepare(`INSERT INTO order_items (id,order_id,file_name,file_storage_path,detected_pages,
         page_range,billable_pages,color_mode,sides,paper_type,orientation,binding,copies,item_total,is_file_purged)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`);
@@ -152,7 +159,7 @@ export function createOrder(input: CreateOrderInput, orderId: string = randomUUI
         const stored = savedPaths.get(item.id);
         if (!stored) throw new Error("A document upload is missing");
         insert.run(item.id, orderId, item.fileName, stored, item.detectedPages, item.pageRange, item.billablePages,
-          item.colorMode, item.sides, item.paperType, item.orientation, item.binding, item.copies, itemTotal(item, rates));
+          item.colorMode, item.sides, item.paperType, item.orientation, item.binding, item.copies, input.operatorTest ? 0 : itemTotal(item, rates));
       }
     }).immediate();
   } catch (error) {

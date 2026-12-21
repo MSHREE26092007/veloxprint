@@ -63,7 +63,7 @@ async function createOrder() {
 
 // Each scenario uses its own order; no tests depend on a previous scenario's state.
 describe("Supabase migrations and restricted database operations", () => {
-  it("installs schema v3 and restricts all eight RPCs to the service role", async () => {
+  it("installs schema v3 and restricts all nine RPCs to the service role", async () => {
     expect((await one<{ version: number }>("select public.velox_schema_version() version")).version).toBe(3);
     const permissions = await db.query<{ proname: string; anon: boolean; authenticated: boolean; service: boolean }>(`
       select p.proname,
@@ -73,7 +73,7 @@ describe("Supabase migrations and restricted database operations", () => {
       from pg_proc p join pg_namespace n on n.oid=p.pronamespace
       where n.nspname='public' and p.proname like 'velox_%'
     `);
-    expect(permissions.rows).toHaveLength(8);
+    expect(permissions.rows).toHaveLength(9);
     for (const permission of permissions.rows) {
       expect(permission, permission.proname).toMatchObject({ anon: false, authenticated: false, service: true });
     }
@@ -90,6 +90,25 @@ describe("Supabase migrations and restricted database operations", () => {
       .rejects.toThrow("Invalid copy count");
     expect((await one<{ count: number }>("select count(*)::int count from public.orders where id=$1", [invalid.order.id])).count).toBe(0);
     expect((await one<{ count: number }>("select count(*)::int count from public.order_items where order_id=$1", [invalid.order.id])).count).toBe(0);
+  });
+
+  it("isolates zero-value tests from ordinary checkout and rejects tests on an open hub", async () => {
+    const { order, items } = payload();
+    order.order_number = "VP-TEST-12345678";
+    const item = { ...items[0], order_id: order.id, file_storage_path: order.id + "/" + items[0].id + "-test.pdf" };
+    const args = () => [JSON.stringify(order), JSON.stringify([item])];
+    const createTest = () => db.query("select public.velox_create_test_order($1::jsonb,$2::jsonb)", args());
+    await expect(createTest()).rejects.toThrow("hidden, closed shop");
+    order.hub_id = randomUUID();
+    await db.query("insert into public.print_hubs(id,name,address,is_active,store_status) values ($1,'Private shop','Test address',false,'closed')", [order.hub_id]);
+    await expect(db.query("select public.velox_create_order($1::jsonb,$2::jsonb)", args())).rejects.toThrow("available print hub");
+    await createTest();
+    await db.query("select public.velox_set_order_status($1,'printing')", [order.id]);
+    expect(await one(`select o.order_status, o.payment_id, o.total_amount::int as total, i.item_total::int as line,
+      h.store_status, h.is_active from public.orders o join public.order_items i on i.order_id=o.id
+      join public.print_hubs h on h.id=o.hub_id where o.id=$1`, [order.id])).toEqual({
+      order_status: "printing", payment_id: null, total: 0, line: 0, store_status: "closed", is_active: false,
+    });
   });
 
   it("binds one provider order, deduplicates confirmation and cannot regress fulfilment", async () => {
