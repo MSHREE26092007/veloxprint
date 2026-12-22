@@ -7,7 +7,7 @@ import { upiTransactionId } from "@/lib/upi-proof";
 import type { Order } from "@/types/print";
 
 export function UpiProofForm({ order, onSubmitted, onCancel }: {
-  order: Order; onSubmitted: (order: Order) => void; onCancel: () => void;
+  order: Order; onSubmitted: (proof: NonNullable<Order["upiProof"]>) => void; onCancel: () => void;
 }) {
   const [transaction, setTransaction] = useState(order.upiProof?.transactionId ?? "");
   const [screenshot, setScreenshot] = useState<File | null>(null);
@@ -31,7 +31,7 @@ export function UpiProofForm({ order, onSubmitted, onCancel }: {
     setError("");
     try {
       const upiProof = await submitUpiProof(order, id, screenshot);
-      onSubmitted({ ...order, upiProof });
+      onSubmitted(upiProof);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Upload failed. Check your order pass before trying again.");
     } finally { setBusy(false); }

@@ -303,6 +303,7 @@ async function updatePendingPayment(id: string, previous: string | null, values:
 }) {
   const sb = await service();
   const query = sb.from("orders").update(values).eq("id", id).eq("payment_status", "pending").eq("order_status", "queued");
+  if (!values.payment_id || values.payment_id.startsWith("UPI:")) query.is("razorpay_order_id", null);
   const match = previous === null ? query.is("payment_ref", null) : query.eq("payment_ref", previous);
   const { data, error } = await match.select("id").maybeSingle();
   fail(error, "This payment is already recorded for another order. Check the transaction ID.");
@@ -313,7 +314,7 @@ export async function saveProofReference(id: string, previous: string | null, re
   if (mode === "local") {
     const db = (await import("./db")).default;
     return db.prepare(`UPDATE orders SET payment_ref=?,updated_at=datetime('now')
-      WHERE id=? AND payment_status='pending' AND order_status='queued' AND payment_ref IS ?`)
+      WHERE id=? AND payment_status='pending' AND order_status='queued' AND razorpay_order_id IS NULL AND payment_ref IS ?`)
       .run(reference, id, previous).changes === 1;
   }
   return updatePendingPayment(id, previous, { payment_ref: reference });
@@ -326,7 +327,7 @@ export async function confirmPayment(id: string, input: PaymentConfirmation): Pr
       payment_status: "paid", payment_id: input.paymentId, payment_ref: input.paymentId, payment_method: "manual",
     });
     const current = await getOrderDb(id);
-    if (!current || (!recorded && current.paymentId !== input.paymentId))
+    if (!current || (!recorded && (input.expectedRef || current.paymentId !== input.paymentId)))
       throw new ApiError("Payment details changed. Reopen the order and review the latest proof.", 409);
     return current;
   }

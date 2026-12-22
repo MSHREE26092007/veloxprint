@@ -15,3 +15,13 @@ export function pendingProof(order: Order): Order["upiProof"] {
     || !transactionId || upiTransactionId(transactionId) !== transactionId) return;
   return { version, transactionId };
 }
+
+// A late upload or an old poll must never replace a confirmed payment, a
+// different pass, or a newer submission. Merge only the proof into live state.
+export function mergeProof(id: string, previousVersion: string | undefined, proof: NonNullable<Order["upiProof"]>) {
+  return (current: Order | null): Order | null => {
+    if (!current || current.id !== id || current.paymentStatus !== "pending" ||
+      current.upiProof?.version !== previousVersion) return current;
+    return { ...current, upiProof: proof };
+  };
+}

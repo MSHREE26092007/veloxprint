@@ -18,6 +18,8 @@ export async function POST(req: NextRequest) {
     if (typeof key !== "string" || !key || key.length > 80) throw new PaymentError("Order ID is required.");
     const order = await getOrderDb(key);
     if (!order) throw new PaymentError("Order not found.", 404);
+    if (order.paymentStatus === "paid" && body.proofVersion !== undefined)
+      throw new PaymentError("Payment has already been recorded. Reopen the order to check the confirmed reference.", 409);
     if (order.paymentStatus === "paid") return NextResponse.json(presentOrder(order, true), { headers: privateHeaders });
     const ref = body.paymentRef;
     if (ref !== undefined && (typeof ref !== "string" || ref.trim().length < 3 || ref.length > 100)) {
@@ -28,8 +30,13 @@ export async function POST(req: NextRequest) {
       throw new PaymentError("Payment details changed. Reopen the order and review the latest proof.", 409);
     const receipt = typeof ref === "string" ? ref.trim() : "counter";
     const upi = /^UPI:/i.test(receipt);
-    const transactionId = upi ? upiTransactionId(receipt.slice(4)) : null;
-    if (upi && !transactionId) throw new PaymentError("Enter a valid UPI transaction ID of 6–64 characters.");
+    if (upi && order.razorpayOrderId)
+      throw new PaymentError("Online checkout is linked to this order. Check its status before recording a transfer.", 409);
+    // A standalone bank transfer may carry a short or punctuated bank reference.
+    const bankRef = receipt.slice(4).trim();
+    const transactionId = upi ? (proof ? upiTransactionId(bankRef) : bankRef.toUpperCase()) : null;
+    if (upi && (!transactionId || bankRef.length < 3 || bankRef.length > 95))
+      throw new PaymentError("Check the UPI or bank reference and try again.");
     if (proof && transactionId !== proof.transactionId && !/^CASH(?:-COUNTER|:.*)$/.test(receipt))
       throw new PaymentError("The transaction ID must match the submitted proof. Ask the customer to replace incorrect details.", 409);
     // The unique payment_id index prevents a newly verified UPI transfer

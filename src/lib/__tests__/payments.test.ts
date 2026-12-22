@@ -485,3 +485,27 @@ describe("payment endpoint authorization", () => {
   });
 });
 
+
+describe("manual UPI review consistency", () => {
+  it("keeps existing bank reference formats and prevents a second transfer on a gateway checkout", async () => {
+    guard.isOperatorAuthorized.mockReturnValue(true);
+    const submit = () => manualPayment(request("/api/orders/verify-upi", { orderId: order.id, paymentRef: "UPI:A.7" }));
+    expect((await submit()).status).toBe(409);
+    expect(db.confirmPayment).not.toHaveBeenCalled();
+    db.getOrderDb.mockResolvedValue({ ...order, razorpayOrderId: null });
+    expect((await submit()).status).toBe(200);
+    expect(db.confirmPayment).toHaveBeenCalledWith(order.id, expect.objectContaining({ paymentId: "UPI:A.7" }));
+  });
+
+  it("does not roll back a newer payment or proof when an older upload finishes", async () => {
+    const { mergeProof } = await import("../upi-proof");
+    const proof = { version: "1", transactionId: "001234567891" };
+    const apply = mergeProof(order.id, undefined, proof);
+    expect(apply(paidOrder)).toBe(paidOrder);
+    expect(apply(null)).toBeNull();
+    const newer = { ...order, upiProof: { ...proof, version: "2" } };
+    expect(apply(newer)).toBe(newer);
+    const fresh = { ...order, customerName: "Latest name" };
+    expect(apply(fresh)).toEqual({ ...fresh, upiProof: proof });
+  });
+});

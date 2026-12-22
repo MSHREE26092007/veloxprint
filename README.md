@@ -94,6 +94,8 @@ In manual mode, customers can select **Paid by UPI? Send proof** at checkout or 
 
 The server re-encodes screenshots without metadata and keeps them separate from printable files in private storage. Only an authenticated operator can fetch an image. For pending orders, the existing nullable `payment_ref` stores a tagged proof version and transaction ID. The client never sets a payment status. Confirmation checks the version, writes the confirmed reference and uses the unique payment ID index to prevent reuse of newly confirmed UPI IDs. Older order-scoped manual references are unchanged. Screenshots are removed on replacement or confirmation. The protected purge job retries unlinked files after 24 hours and leaves active pending proofs in place. No database migration or new environment variable is required.
 
+Once the first proof has been submitted, keep the proof-aware confirmation API and purge job deployed together. For a UI rollback, revert only the UI changes and retain the server routes. A full rollback to a pre-proof build loses the version checks, shared UPI transaction IDs and screenshot cleanup. Pause confirmations during such a recovery until these routes are restored.
+
 The shop must independently check the bank/UPI transaction before confirming payment in the unlocked operator terminal. Scanning the QR, opening an app or copying the UPI ID never marks an order paid. Direct UPI instructions appear only in manual mode; Razorpay mode uses the methods enabled for the merchant's Checkout account. Counter payment remains available in either mode.
 
 ### Verified Razorpay Checkout

@@ -32,6 +32,8 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
   const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
+    // The payment dialog runs its own live check while open.
+    if (paymentOpen) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
@@ -51,7 +53,7 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
     };
     void refresh();
     return () => { alive = false; clearTimeout(timer); };
-  }, [orderNumber, refreshKey]);
+  }, [orderNumber, refreshKey, paymentOpen]);
 
   useEffect(() => {
     let alive = true;
@@ -256,7 +258,7 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
           </div>
         </div>
       )}
-      {paymentOpen && <UpiPaymentModal order={order} onProofSubmitted={updated => { setOrder(updated); setRefreshKey(key => key + 1); }} onClose={() => setPaymentOpen(false)} onConfirmed={updated => { setOrder(updated); setPaymentOpen(false); setRefreshKey(key => key + 1); }} />}
+      {paymentOpen && !paid && <UpiPaymentModal order={order} onProofSubmitted={setOrder} onClose={() => setPaymentOpen(false)} onConfirmed={updated => { setOrder(updated); setPaymentOpen(false); setRefreshKey(key => key + 1); }} />}
     </div>
   );
 }

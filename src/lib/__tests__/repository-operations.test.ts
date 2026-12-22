@@ -279,7 +279,7 @@ describe("Storage deletion readiness", () => {
 
 it("compares the submitted proof before changing a pending Supabase order", async () => {
   const { row, id } = order();
-  Object.assign(row, { order_status: "queued", payment_status: "pending" });
+  Object.assign(row, { order_status: "queued", payment_status: "pending", razorpay_order_id: null });
   const ref = "upi-proof-v1:" + "a".repeat(32) + ":987654321098";
   const updated = ref.replace("aaa", "bbb");
   expect(await saveProofReference(id, null, ref)).toBe(true);
@@ -292,4 +292,19 @@ it("compares the submitted proof before changing a pending Supabase order", asyn
     paymentStatus: "paid", paymentId: payment.paymentId, paymentRef: payment.paymentId, paymentMethod: "manual",
   });
   expect(await saveProofReference(id, updated, ref)).toBe(false);
+});
+
+it("verifies ambiguous screenshot removals against private Supabase storage", async () => {
+  const { discardProof } = await import("@/lib/server/upi-proof");
+  const { id } = order();
+  const version = "a".repeat(32);
+  const key = "upi-proofs/" + id + "_" + version + ".jpg";
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  state.objects.add(key);
+  state.deletion.set(key, "omitted-present");
+  expect(await discardProof(id, version)).toBe(false);
+  expect(errors).toHaveBeenCalledTimes(1);
+  state.deletion.set(key, "omitted-missing");
+  expect(await discardProof(id, version)).toBe(true);
+  expect(state.objects.has(key)).toBe(false);
 });

@@ -72,8 +72,14 @@ export async function discardProof(orderId: string, version: string) {
     const name = fileName(orderId, version);
     if (mode === "local") await unlink(path.join(await localFolder(), name));
     else {
-      const { error } = await (await proofBucket()).remove([folder + "/" + name]);
+      const bucket = await proofBucket();
+      const key = folder + "/" + name;
+      const { data, error } = await bucket.remove([key]);
       if (error) throw error;
+      if (!data?.some(file => file.name === key)) {
+        const result = await bucket.exists(key);
+        if (result.data !== false) throw new Error("Screenshot removal is pending");
+      }
     }
     return true;
   } catch {
@@ -113,12 +119,18 @@ export async function purgeUnlinkedProofs() {
   const sb = await createServiceSupabase();
   if (sb) {
     const bucket = sb.storage.from(BUCKET);
-    for (let offset = 0; ; offset += 100) {
-      const { data, error } = await bucket.list(folder, { limit: 100, offset, sortBy: { column: "name", order: "asc" } });
+    let cursor: string | undefined;
+    do {
+      const { data, error } = await bucket.listV2({ prefix: folder + "/", limit: 100, cursor });
       if (error) throw error;
-      for (const entry of data) if (entry.created_at && Date.parse(entry.created_at) < cutoff) candidates.push(entry.name);
-      if (data.length < 100) break;
-    }
+      for (const entry of data.objects) {
+        if (Date.parse(entry.created_at) < cutoff)
+          candidates.push((entry.key ?? entry.name).replace(/^upi-proofs\//, ""));
+      }
+      if (!data.hasNext) break;
+      if (!data.nextCursor || cursor === data.nextCursor) throw new Error("Incomplete screenshot listing");
+      cursor = data.nextCursor;
+    } while (cursor);
   } else if (mode === "local") {
     const dir = await localFolder();
     const entries = await readdir(dir).catch(error => {

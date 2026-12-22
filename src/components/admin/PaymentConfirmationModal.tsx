@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import Image from "next/image";
 import { fetchUpiScreenshot } from "@/lib/api";
-import { upiTransactionId } from "@/lib/upi-proof";
 import { CircleCheck, Loader2, Wallet } from "lucide-react";
 import { inr } from "@/lib/pricing";
 import type { Order } from "@/types/print";
@@ -34,7 +33,8 @@ export function PaymentConfirmationModal({ order, onClose, onConfirm }: {
   const [verified, setVerified] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const canConfirm = verified && (method === "cash" || (upiTransactionId(reference) && (!proof || (image && !imageError))));
+  const canConfirm = verified && (method === "cash" ||
+    (!order.razorpayOrderId && reference.trim().length >= 3 && (!proof || (!!image && !imageError))));
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -80,11 +80,11 @@ export function PaymentConfirmationModal({ order, onClose, onConfirm }: {
         </label>
         <label className="block text-xs font-bold text-slate-600">Payment reference{method === "cash" && <span className="font-normal text-slate-400"> (optional)</span>}
           <input value={reference} readOnly={!!proof && method === "upi"} disabled={busy} onChange={event => { setReference(event.target.value); setVerified(false); }}
-            required={method === "upi"} minLength={method === "upi" ? 6 : undefined} maxLength={method === "upi" ? 64 : 95} autoComplete="off"
+            required={method === "upi"} minLength={method === "upi" ? 3 : undefined} maxLength={95} autoComplete="off"
             placeholder={method === "upi" ? "UPI transaction ID / bank reference" : "Receipt number, if available"}
             className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-mono text-sm font-normal text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100" />
         </label>
-        {method === "upi" && reference.trim() && !upiTransactionId(reference) && <p className="text-xs text-rose-700">Use 6–64 letters, digits, hyphens or underscores.</p>}
+        {method === "upi" && order.razorpayOrderId && <p className="text-xs text-amber-800">This order has an online checkout. Check its status before recording another payment.</p>}
         <p className="text-xs leading-relaxed text-slate-500">Check the transfer in the receiving bank or UPI account, or count the cash at the counter, before confirming.</p>
         <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-3 text-sm font-semibold text-slate-700">
           <input type="checkbox" checked={verified} disabled={busy} onChange={event => setVerified(event.target.checked)} className="mt-0.5 size-4 shrink-0 accent-indigo-600" />

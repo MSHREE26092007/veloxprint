@@ -9,9 +9,13 @@ export const maxDuration = 60;
 export async function GET(req: NextRequest) {
   try {
     if (!isCronAuthorized(req)) return json({ error: "Cron authorization required." }, 401);
-    const result = await purgeExpiredFilesDb();
-    const failedProofs = await purgeUnlinkedProofs();
-    const ok = !result.failed && !failedProofs;
-    return json({ ok, purgedOrders: result.purged, failedOrders: result.failed, failedProofs }, ok ? 200 : 503);
+    const [documents, screenshots] = await Promise.allSettled([purgeExpiredFilesDb(), purgeUnlinkedProofs()]);
+    const orders = documents.status === "fulfilled" ? documents.value : null;
+    const failedProofs = screenshots.status === "fulfilled" ? screenshots.value : null;
+    const ok = orders?.failed === 0 && failedProofs === 0;
+    return json({
+      ok, purgedOrders: orders?.purged ?? null, failedOrders: orders?.failed ?? null, failedProofs,
+      documentSweepFailed: !orders, proofSweepFailed: failedProofs === null,
+    }, ok ? 200 : 503);
   } catch (error) { return apiError(error); }
 }

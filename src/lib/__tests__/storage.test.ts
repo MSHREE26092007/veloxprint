@@ -359,6 +359,7 @@ describe("private UPI proofs", () => {
     expect(current()).toEqual([order.id + "_" + replacement.version + ".jpg"]);
     const response = await confirm(replacement.version);
     expect(await response.json()).toMatchObject({ paymentId: "UPI:UPI_987654", paymentStatus: "paid", orderStatus: "queued" });
+    expect((await confirm(replacement.version)).status).toBe(409);
     expect((await read(replacement.version)).status).toBe(409);
     expect(current()).toHaveLength(0);
     expect((await upload()).status).toBe(409);

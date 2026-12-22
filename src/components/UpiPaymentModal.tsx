@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { X, ArrowRight, Loader2, IndianRupee, ShieldCheck, Store, RefreshCw, ImageUp, Clock3 } from "lucide-react";
 import { inr } from "@/lib/pricing";
+import { mergeProof } from "@/lib/upi-proof";
 import { fetchOrder } from "@/lib/api";
 import { checkPayment, fetchPaymentConfig, launchCheckout } from "@/lib/payments";
 import { PrintMachine } from "./journey/PrintScene";
@@ -15,7 +16,7 @@ interface Props {
   order: Order;
   justPlaced?: boolean;
   onClose: () => void;
-  onProofSubmitted: (order: Order) => void;
+  onProofSubmitted: (update: ReturnType<typeof mergeProof>) => void;
   onConfirmed: (order: Order) => void;
 }
 
@@ -55,17 +56,20 @@ export function UpiPaymentModal({ order, justPlaced, onClose, onConfirmed, onPro
 
   useEffect(() => {
     let cancelled = false;
+    let checking = false;
     const timer = window.setInterval(() => {
+      if (checking) return;
+      checking = true;
       fetchOrder(order.id).then(updated => {
         if (cancelled || !alive.current || confirmed.current) return;
         if (updated.paymentStatus === "paid") {
           confirmed.current = true;
           callbacks.current.onConfirmed(updated);
-        } else if (updated.upiProof?.version !== order.upiProof?.version) {
+        } else if (updated.upiProof && updated.upiProof.version !== order.upiProof?.version) {
           setEditing(false);
-          callbacks.current.onProofSubmitted(updated);
+          callbacks.current.onProofSubmitted(mergeProof(order.id, order.upiProof?.version, updated.upiProof));
         }
-      }).catch(() => { /* Manual refresh presents errors; polling retries quietly. */ });
+      }).catch(() => { /* Manual refresh presents errors. */ }).finally(() => { checking = false; });
     }, 3000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [order.id, order.upiProof?.version]);
@@ -124,9 +128,10 @@ export function UpiPaymentModal({ order, justPlaced, onClose, onConfirmed, onPro
         {config?.provider === "manual" && !order.razorpayOrderId && order.paymentStatus === "pending" && (
           editing ? <UpiProofForm key={order.upiProof?.version} order={order}
             onCancel={() => setEditing(false)}
-            onSubmitted={updated => {
+            onSubmitted={proof => {
               if (!alive.current || confirmed.current) return;
-              setEditing(false); setMessage(""); onProofSubmitted(updated); dialog.current?.scrollTo(0, 0);
+              setEditing(false); setMessage(""); onProofSubmitted(mergeProof(order.id, order.upiProof?.version, proof));
+              dialog.current?.scrollTo(0, 0);
             }} /> :
           <button type="button" onClick={() => { setEditing(true); setMessage(""); setError(""); }}
             className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-2 py-3 text-sm font-bold text-indigo-800 hover:bg-indigo-100">

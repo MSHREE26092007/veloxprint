@@ -42,7 +42,7 @@ const FAQS = [
   },
   {
     q: "I paid but my pass still says unpaid. What should I do?",
-    a: "For UPI, open Payment options on your private order pass and select “Paid by UPI? Send proof”. Enter your transaction ID or UTR and upload a PNG or JPEG screenshot up to 4 MB. While it says “Awaiting shop review”, staff will check the shop’s bank records. Don’t pay again. You can replace a mistake before confirmation. For a duplicate payment or refund request, contact the shop with your order number and payment reference. Keep your PIN private.",
+    a: "For online checkout, open Payment options and select Check payment status. For a direct UPI transfer, open Payment options on your private order pass and select “Paid by UPI? Send proof”. Enter your transaction ID or UTR and upload a PNG or JPEG screenshot up to 4 MB. While it says “Awaiting shop review”, staff will check the shop’s bank records. Don’t pay again. You can replace a mistake before confirmation. For a duplicate payment or refund request, contact the shop with your order number and payment reference. Keep your PIN private.",
   },
   {
     q: "I made a mistake in my order. Can I fix it?",
