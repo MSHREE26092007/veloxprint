@@ -16,7 +16,7 @@ function statusLabel(order: Order): string {
   }
   if (order.orderStatus === "ready") return order.fulfillmentType === "delivery" ? "Ready for delivery" : "Ready for pickup";
   if (order.orderStatus === "printing") return "Printing now";
-  return order.paymentStatus === "paid" ? "Paid · in queue" : "Payment pending";
+  return order.paymentStatus === "paid" ? "Paid · in queue" : order.upiProof ? "UPI proof under review" : "Payment pending";
 }
 
 export default function TrackPage() {

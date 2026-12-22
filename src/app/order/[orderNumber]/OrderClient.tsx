@@ -32,6 +32,8 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
   const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
+    // The payment dialog runs its own live check while open.
+    if (paymentOpen) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
@@ -51,7 +53,7 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
     };
     void refresh();
     return () => { alive = false; clearTimeout(timer); };
-  }, [orderNumber, refreshKey]);
+  }, [orderNumber, refreshKey, paymentOpen]);
 
   useEffect(() => {
     let alive = true;
@@ -110,6 +112,7 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
     : order.orderStatus === "ready" ? { text: "READY", cls: "bg-[#10B981] text-white" }
     : order.orderStatus === "printing" ? { text: "PRINTING", cls: "bg-[#4F46E5] text-white" }
     : paid ? { text: "PAID", cls: "bg-[#10B981]/10 text-emerald-700 border border-emerald-300" }
+    : order.upiProof ? { text: "IN REVIEW", cls: "bg-amber-100 text-amber-800 border border-amber-300" }
     : { text: "UNPAID", cls: "bg-amber-100 text-amber-800 border border-amber-300" };
 
   return (
@@ -130,7 +133,7 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
       <OrderJourney order={order} />
       {!paid && (
         <button type="button" onClick={() => setPaymentOpen(true)} className="w-full rounded-2xl bg-[#4F46E5] hover:bg-[#4338CA] text-white font-bold py-3 inline-flex items-center justify-center gap-2">
-          <IndianRupee className="size-5" /> Payment options · {inrShort(order.totalAmount)}
+          <IndianRupee className="size-5" /> {order.upiProof ? "View UPI submission" : "Payment options"} · {inrShort(order.totalAmount)}
         </button>
       )}
 
@@ -255,7 +258,7 @@ export default function OrderClient({ params }: { params: Promise<{ orderNumber:
           </div>
         </div>
       )}
-      {paymentOpen && <UpiPaymentModal order={order} onClose={() => setPaymentOpen(false)} onConfirmed={updated => { setOrder(updated); setPaymentOpen(false); setRefreshKey(key => key + 1); }} />}
+      {paymentOpen && !paid && <UpiPaymentModal order={order} onProofSubmitted={setOrder} onClose={() => setPaymentOpen(false)} onConfirmed={updated => { setOrder(updated); setPaymentOpen(false); setRefreshKey(key => key + 1); }} />}
     </div>
   );
 }

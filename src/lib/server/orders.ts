@@ -173,6 +173,7 @@ export function createOrder(input: CreateOrderInput, orderId: string = randomUUI
 }
 
 export interface PaymentConfirmation {
+  expectedRef?: string | null;
   providerOrderId?: string;
   paymentId: string;
   method: "razorpay" | "manual";
@@ -204,6 +205,11 @@ export function confirmPayment(id: string, input: PaymentConfirmation): Order {
     }
     if (o.payment_status === "paid" && (o.payment_id !== input.paymentId || o.payment_method !== input.method)) {
       throw new ApiError("This order already has a different confirmed payment", 409);
+    }
+    if (input.method === "manual" && input.paymentId.startsWith("UPI:") && o.razorpay_order_id)
+      throw new ApiError("This order has an online checkout. Check the payment status.", 409);
+    if (input.expectedRef !== undefined && (o.payment_status === "pending" || input.expectedRef) && o.payment_ref !== input.expectedRef) {
+      throw new ApiError("Payment details changed. Reopen the order and review the latest proof.", 409);
     }
     if (db.prepare("SELECT 1 FROM orders WHERE payment_id=? AND id<>?").get(input.paymentId, id)) {
       throw new ApiError("This payment is already recorded for another order. Check the payment reference or contact the shop.", 409);

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { unstable_rethrow } from "next/navigation";
+import { pendingProof } from "@/lib/upi-proof";
 import type { Order } from "@/types/print";
 
 export class ApiError extends Error {
@@ -28,7 +29,8 @@ export function apiError(error: unknown) {
 }
 
 export function presentOrder(order: Order, operator = false): Order {
-  return { ...order, pickupPin: operator ? "" : order.pickupPin,
+  const proof = pendingProof(order);
+  return { ...order, ...(proof && { paymentRef: null, upiProof: proof }), pickupPin: operator ? "" : order.pickupPin,
     items: order.items.map(item => ({ ...item, storagePath: null })) };
 }
 

@@ -42,7 +42,7 @@ const FAQS = [
   },
   {
     q: "I paid but my pass still says unpaid. What should I do?",
-    a: "Keep your transaction reference and check payment status on your pass. Staff verify direct transfers against the shop’s bank records. Avoid paying twice. For a duplicate payment or refund request, contact the shop with your order number and payment reference. Keep your PIN private.",
+    a: "For online checkout, open Payment options and select Check payment status. For a direct UPI transfer, open Payment options on your private order pass and select “Paid by UPI? Send proof”. Enter your transaction ID or UTR and upload a PNG or JPEG screenshot up to 4 MB. While it says “Awaiting shop review”, staff will check the shop’s bank records. Don’t pay again. You can replace a mistake before confirmation. For a duplicate payment or refund request, contact the shop with your order number and payment reference. Keep your PIN private.",
   },
   {
     q: "I made a mistake in my order. Can I fix it?",
@@ -105,6 +105,7 @@ export default function HelpPage() {
         <h2 className="font-display text-lg font-bold text-slate-900">Your files and personal data</h2>
         <p>Files stay on your device until you place an order. The shop receives the documents, print settings, name, phone and any delivery address to prepare and hand over the order. Sharing GPS coordinates for delivery is optional.</p>
         <p>After PIN handover, the app blocks new downloads and tries to delete the uploaded files. If deletion fails, your pass shows cleanup pending. Existing download links may work for up to a minute. Backup copies and files downloaded by staff are outside this cleanup.</p>
+        <p>Only shop staff can view submitted UPI screenshots. Crop out your balance and other transfers before uploading. The app removes the screenshot on replacement or payment confirmation and retries failed deletions. Unreviewed screenshots stay with pending orders.</p>
         <p>Uncollected files can remain in storage. Order details and payment records stay available for receipts. Contact the shop with your order number for help with an abandoned order or a deletion request.</p>
         <p>This browser can save private passes, contact details, a preferred shop and a location used to find nearby shops. Anyone using the same browser may be able to open saved passes.</p>
         <Link href="/track" className="inline-block font-bold text-indigo-700 underline underline-offset-4">Manage saved passes and data</Link>

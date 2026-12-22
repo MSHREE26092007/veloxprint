@@ -88,7 +88,8 @@ export function ManualUpiPayment({ upiId, payeeName, qrImage, amount, orderNumbe
 
       <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-left text-xs leading-relaxed text-amber-900">
         <p className="font-bold">The shop confirms payment after checking receipt.</p>
-        <p className="mt-1">Keep your transaction reference and show it to the shop{orderNumber ? ` with order ${orderNumber}` : " with your order number, if you have one"}.
+        <p className="mt-1">{orderNumber ? "After paying, choose “Paid by UPI? Send proof” above to submit your transaction ID and screenshot."
+          : "After paying, open your private order pass and choose Payment options to send your transaction ID and screenshot."}
           {" "}Scanning the QR or opening an app does not mark an order paid.</p>
       </div>
     </section>

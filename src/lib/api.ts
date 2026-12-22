@@ -151,11 +151,28 @@ export async function createOrder(payload: CreateOrderPayload, files: { itemId: 
   return order;
 }
 
+export async function submitUpiProof(order: Order, transactionId: string, screenshot: File) {
+  const form = new FormData();
+  form.set("transactionId", transactionId);
+  form.set("screenshot", screenshot);
+  if (order.upiProof) form.set("previousVersion", order.upiProof.version);
+  return j<NonNullable<Order["upiProof"]>>(await fetch("/api/orders/upi-proof?orderId=" + encodeURIComponent(order.id), {
+    method: "POST", headers: orderAccessHeaders(order.id), body: form,
+  }));
+}
+
+export async function fetchUpiScreenshot(id: string, version: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ orderId: id, version });
+  const response = await fetch("/api/orders/upi-proof?" + params, { headers: adminHeaders(), cache: "no-store", signal });
+  if (!response.ok) return j<never>(response);
+  return response.blob();
+}
+
 /** Only an authenticated operator can confirm a payment received at the counter. */
-export const markPaid = (orderId: string, paymentRef?: string) =>
+export const markPaid = (orderId: string, paymentRef?: string, proofVersion?: string) =>
   fetch("/api/orders/verify-upi", {
     method: "POST", headers: { "Content-Type": "application/json", ...adminHeaders() },
-    body: JSON.stringify({ orderId, paymentRef }),
+    body: JSON.stringify({ orderId, paymentRef, proofVersion }),
   }).then(r => j<Order>(r));
 export const setOrderStatus = (orderId: string, status: OrderStatus) =>
   fetch("/api/orders/status", {
