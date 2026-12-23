@@ -353,18 +353,19 @@ test("no shops pauses checkout and direct UPI, rechecking restores a draft", asy
 });
 
 test("operator can reopen an inactive shop without creating a duplicate", async ({ page }) => {
+  const shop = { ...openHub, store_status: "open", avg_wait_mins: 0 };
   let published = false;
   await page.route("**/api/orders", route => route.fulfill({ json: [] }));
   await page.route("**/api/hubs?all=1", route => route.fulfill({ json: [
-    published ? openHub : { ...openHub, is_active: false, store_status: "closed" },
+    published ? shop : { ...shop, is_active: false, store_status: "closed" },
   ] }));
   await page.route("**/api/hubs", route => {
-    if (route.request().method() === "PUT") {
+    if (route.request().method() === "PATCH") {
       expect(route.request().postDataJSON()).toMatchObject({ id: openHub.id, is_active: true, store_status: "open" });
       published = true;
-      return route.fulfill({ json: openHub });
+      return route.fulfill({ json: { ok: true, hub: shop } });
     }
-    return route.fulfill({ json: published ? [openHub] : [] });
+    return route.fulfill({ json: published ? [shop] : [] });
   });
   await page.goto("/admin/queue");
   await page.locator('input[type="password"]').fill(ADMIN["x-velox-admin"]);
@@ -372,10 +373,15 @@ test("operator can reopen an inactive shop without creating a duplicate", async 
   const reopen = page.getByRole("button", { name: "Review and open shop" });
   await reopen.click();
   await expect(page.getByLabel("Shop name")).toHaveValue(openHub.name);
+  await expect(page.getByLabel("Shop availability")).toHaveValue("open");
   expect(published).toBe(false);
   await page.getByRole("button", { name: "Save hub" }).click();
   await expect(reopen).toHaveCount(0);
   expect(published).toBe(true);
+  await expect(page.getByText(/Visible to customers and accepting orders/)).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("1 active shop accepting orders")).toBeAttached();
+  await expect(reopen).toHaveCount(0);
 });
 
 test("operator sees a failed readiness check and can set up a shop", async ({ page }) => {
@@ -385,7 +391,7 @@ test("operator sees a failed readiness check and can set up a shop", async ({ pa
     if (route.request().method() !== "PUT") return route.continue();
     expect(route.request().postDataJSON()).toMatchObject({ name: openHub.name, address: openHub.address, is_active: true, store_status: "open" });
     added = true;
-    return route.fulfill({ json: openHub });
+    return route.fulfill({ json: { ...openHub, store_status: "open" } });
   });
   await page.route("**/api/healthz", route => route.fulfill({ status: added ? 200 : 503, json: {
     productionReady: added, mode: "supabase", paymentsMode: "manual",

@@ -59,6 +59,7 @@ export default function AdminQueuePage() {
   const [filter, setFilter] = useState<OrderFilter>("all");
   const [error, setError] = useState<string | null>(null);
   const [downloadId, setDownloadId] = useState<string | null>(null);
+  const [savedShop, setSavedShop] = useState<Hub | null>(null);
   const [hubEditor, setHubEditor] = useState<Hub | "new" | null>(null);
   const [searchInput, setSearchInput] = useState("");
   const [activeSearch, setActiveSearch] = useState("");
@@ -81,7 +82,7 @@ export default function AdminQueuePage() {
   const resetTerminal = useCallback((message?: string) => {
     ++authSequence.current; ++loadSequence.current; ++searchSequence.current;
     pendingLoad.current = null; searchRef.current = "";
-    setAdminSecret(null); setOrders([]); setHubs([]); setLocked(true);
+    setAdminSecret(null); setOrders([]); setHubs([]); setSavedShop(null); setLocked(true);
     setSecretInput(""); setUnlockError(message ?? null); setError(null);
     setSearchInput(""); setActiveSearch(""); setSearching(false); setRefreshing(false); setFilter("all");
     setDrawer(false); drawerRef.current = false; setHubEditor(null); setHandover(null); setPaymentConfirmation(null); setDetailsOrder(null); setBusyId(null); setDownloadId(null);
@@ -96,6 +97,8 @@ export default function AdminQueuePage() {
     return Promise.all([searchRef.current ? searchOperatorOrders(searchRef.current) : fetchOrders(), fetchHubs(true), fetchRates()]).then(([currentOrders, currentHubs, currentRates]) => {
       if (!current()) return false;
       setOrders(currentOrders); setHubs(currentHubs); setRates(currentRates);
+      setSavedShop(previous => previous && currentHubs.some(h => h.id === previous.id &&
+        h.is_active === previous.is_active && h.store_status === previous.store_status && h.name === previous.name) ? previous : null);
       setDetailsOrder(previous => previous ? currentOrders.find(order => order.id === previous.id) ?? null : null);
       setPaymentConfirmation(previous => previous ? currentOrders.find(order => order.id === previous.id && order.paymentStatus !== "paid") ?? null : null);
       setHandover(previous => previous ? currentOrders.find(order => order.id === previous.id && order.orderStatus === "ready") ?? null : null);
@@ -206,7 +209,8 @@ export default function AdminQueuePage() {
   }
   async function cycleHubStatus(hub: Hub) {
     const next: Hub["store_status"] = hub.store_status === "open" ? "busy" : hub.store_status === "busy" ? "closed" : "open";
-    if (await act(() => setHubStatus(hub.id, next))) await load();
+    const saved = await act(() => setHubStatus(hub.id, next));
+    if (saved) { setSavedShop(saved); await load(); }
   }
   async function openFile(itemId: string, fileName: string) {
     const generation = authSequence.current;
@@ -321,6 +325,12 @@ export default function AdminQueuePage() {
         ))}
       </div>
 
+      {savedShop && <div role="status" className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+        <CheckCircle2 className="size-4 shrink-0" />
+        <span className="flex-1">{savedShop.name} saved. {acceptsOrders(savedShop)
+          ? "Visible to customers and accepting orders." : savedShop.is_active ? "Visible but closed." : "Hidden from customers."}</span>
+        <button type="button" aria-label="Dismiss shop confirmation" onClick={() => setSavedShop(null)}><X className="size-4" /></button>
+      </div>}
       <LaunchChecks hubs={hubs} onAdd={() => setHubEditor("new")} onManage={() => {
         setDrawer(true);
         requestAnimationFrame(() => document.getElementById("rate-card")?.scrollIntoView({ block: "start" }));
@@ -527,7 +537,7 @@ export default function AdminQueuePage() {
       <AnimatePresence>
         {paymentConfirmation && <PaymentConfirmationModal key={paymentConfirmation.id + (paymentConfirmation.upiProof?.version ?? "")} order={paymentConfirmation} onClose={() => setPaymentConfirmation(null)} onConfirm={reference => markPaidAction(paymentConfirmation, reference)} />}
         {detailsOrder && <OrderDetailsModal order={detailsOrder} onClose={() => setDetailsOrder(null)} onDownload={openFile} downloadId={downloadId} error={error} />}
-        {hubEditor && <HubEditor hub={hubEditor === "new" ? null : hubEditor} onClose={() => setHubEditor(null)} onSaved={async () => { setHubEditor(null); await load(); }} />}
+        {hubEditor && <HubEditor hub={hubEditor === "new" ? null : hubEditor} onClose={() => setHubEditor(null)} onSaved={async saved => { setSavedShop(saved); setHubEditor(null); await load(); }} />}
         {handover && <HandoverModal order={handover} onClose={() => setHandover(null)} onComplete={completeHandover} />}
       </AnimatePresence>
     </div>
@@ -535,14 +545,16 @@ export default function AdminQueuePage() {
 }
 
 
-function HubEditor({ hub, onClose, onSaved }: { hub: Hub | null; onClose: () => void; onSaved: () => Promise<void> }) {
+function HubEditor({ hub, onClose, onSaved }: { hub: Hub | null; onClose: () => void; onSaved: (saved: Hub) => Promise<void> }) {
   const [name, setName] = useState(hub?.name ?? "");
   const [address, setAddress] = useState(hub?.address ?? "");
   const [latitude, setLatitude] = useState(hub?.latitude?.toString() ?? "");
   const [longitude, setLongitude] = useState(hub?.longitude?.toString() ?? "");
   const [wait, setWait] = useState(hub?.avg_wait_mins ?? 10);
-  const [active, setActive] = useState(hub?.is_active ?? true);
-  const [status, setStatus] = useState<Hub["store_status"]>(hub?.store_status ?? "open");
+  type Availability = Hub["store_status"] | "inactive";
+  const [availability, setAvailability] = useState<Availability>(hub && !hub.is_active ? "inactive" : hub?.store_status ?? "open");
+  const active = availability !== "inactive";
+  const status = availability === "inactive" ? "closed" : availability;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function submit(event: React.FormEvent) {
@@ -550,9 +562,19 @@ function HubEditor({ hub, onClose, onSaved }: { hub: Hub | null; onClose: () => 
     if (Boolean(latitude.trim()) !== Boolean(longitude.trim())) { setError("Enter both coordinates, or leave both blank."); return; }
     setSaving(true);
     try {
-      await saveHub({ id: hub?.id, name: name.trim(), address: address.trim(), is_active: active, store_status: status,
-        avg_wait_mins: wait, latitude: latitude.trim() ? Number(latitude) : null, longitude: longitude.trim() ? Number(longitude) : null });
-      await onSaved();
+      const details = {
+        name: name.trim(), address: address.trim(), avg_wait_mins: wait,
+        latitude: latitude.trim() ? Number(latitude) : null, longitude: longitude.trim() ? Number(longitude) : null,
+      };
+      const onlyAvailability = hub && details.name === hub.name && details.address === hub.address &&
+        details.avg_wait_mins === hub.avg_wait_mins && details.latitude === (hub.latitude ?? null) &&
+        details.longitude === (hub.longitude ?? null);
+      const saved = onlyAvailability
+        ? await setHubStatus(hub.id, status, active)
+        : await saveHub({ id: hub?.id, ...details, is_active: active, store_status: status });
+      if (!saved || (hub && saved.id !== hub.id) || saved.is_active !== active || saved.store_status !== status)
+        throw new Error("The saved availability differs from your selection. Refresh and check the shop.");
+      await onSaved(saved);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save this hub."); }
     finally { setSaving(false); }
   }
@@ -570,10 +592,18 @@ function HubEditor({ hub, onClose, onSaved }: { hub: Hub | null; onClose: () => 
         </div>
         <p className="text-[11px] text-slate-500">Optional coordinates let customers find their nearest print hub.</p>
         <div className="grid grid-cols-2 gap-2">
-          <label className="text-xs font-bold text-slate-600">Estimated wait (minutes)<input type="number" min={1} max={1440} required value={wait} onChange={event => setWait(Number(event.target.value))} className={fieldClass} /></label>
-          <label className="text-xs font-bold text-slate-600">Status<select value={status} onChange={event => setStatus(event.target.value as Hub["store_status"])} className={fieldClass}><option value="open">Open</option><option value="busy">Busy</option><option value="closed">Closed</option></select></label>
+          <label className="text-xs font-bold text-slate-600">Estimated wait (minutes)<input type="number" min={0} max={1440} required value={wait} onChange={event => setWait(Number(event.target.value))} className={fieldClass} /></label>
+          <label className="text-xs font-bold text-slate-600">Shop availability
+            <select value={availability} onChange={event => setAvailability(event.target.value as Availability)} className={fieldClass}>
+              <option value="open">Open</option>
+              <option value="busy">Busy</option>
+              <option value="closed">Closed</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </label>
         </div>
-        <label className="flex items-center gap-2 text-sm font-bold"><input type="checkbox" checked={active} onChange={event => setActive(event.target.checked)} className="size-4 accent-indigo-600" /> Active and visible to customers</label>
+        <p className="text-xs font-medium text-slate-700">{!active ? "Hidden from customers. No new orders."
+          : status === "closed" ? "Visible to customers. No new orders." : "Saving will make this shop visible and accept live orders."}</p>
         {error && <p role="alert" className="text-xs font-bold text-red-700">{error}</p>}
         <button disabled={saving} className="w-full rounded-xl bg-indigo-600 text-white px-4 py-3 font-bold disabled:opacity-50">{saving ? "Saving…" : "Save hub"}</button>
       </form>

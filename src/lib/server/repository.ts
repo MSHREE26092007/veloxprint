@@ -114,7 +114,11 @@ export async function saveHubDb(input: HubInput): Promise<PrintHub> {
       .run(hub.id, hub.name, hub.address, hub.latitude, hub.longitude, hub.avg_wait_mins, hub.is_active ? 1 : 0, hub.store_status);
   } else {
     const sb = await service();
-    const { data, error } = await sb.from("print_hubs").upsert(hub, { onConflict: "id" }).select("*").single();
+    const { id, ...fields } = hub;
+    // Editing an existing shop must not try to insert a new row.
+    const table = sb.from("print_hubs");
+    const mutation = input.id ? table.update(fields).eq("id", id) : table.insert(hub);
+    const { data, error } = await mutation.select("*").maybeSingle();
     fail(error);
     if (!data || data.id !== hub.id || data.is_active !== hub.is_active || data.store_status !== hub.store_status) {
       throw new ApiError("The database did not confirm the requested shop availability. Refresh before editing again.", 409);
@@ -123,14 +127,25 @@ export async function saveHubDb(input: HubInput): Promise<PrintHub> {
   }
   return hub;
 }
-export async function setHubStatusDb(id: string, status: PrintHub["store_status"]) {
+export async function setHubStatusDb(shop: PrintHub, status: PrintHub["store_status"], active: boolean) {
+  // A concurrent close or deactivation takes precedence over an old status toggle.
+  const conflict = "The shop changed while saving. Refresh and check the current availability.";
   if (mode === "local") {
     const db = (await import("./db")).default;
-    if (!db.prepare("UPDATE print_hubs SET store_status=? WHERE id=?").run(status, id).changes) throw new ApiError("Print hub not found", 404);
+    const result = db.prepare(`UPDATE print_hubs SET store_status=?, is_active=?
+      WHERE id=? AND store_status=? AND is_active=?`)
+      .run(status, Number(active), shop.id, shop.store_status, Number(shop.is_active));
+    if (!result.changes) throw new ApiError(conflict, 409);
     return;
   }
-  const sb = await service(); const { data, error } = await sb.from("print_hubs").update({ store_status: status }).eq("id", id).select("id"); fail(error);
-  if (!data?.length) throw new ApiError("Print hub not found", 404);
+  const sb = await service();
+  const { data, error } = await sb.from("print_hubs")
+    .update({ store_status: status, is_active: active })
+    .eq("id", shop.id).eq("store_status", shop.store_status).eq("is_active", shop.is_active)
+    .select("id,store_status,is_active").maybeSingle();
+  fail(error);
+  if (!data || data.id !== shop.id || data.is_active !== active || data.store_status !== status)
+    throw new ApiError(conflict, 409);
 }
 export async function getRatesDb(): Promise<Rates> {
   if (mode === "local") return (await import("./orders")).getRates();

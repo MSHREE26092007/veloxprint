@@ -8,7 +8,7 @@ Choose files → select print options and a shop → review the bill → submit 
 
 1. Unlock **VeloxPrint Admin → Orders & print approvals** with the operator key. Open **Launch checks**. If no real shop is available, use **Set up a shop** or edit a location under **Rates & shops**.
 2. Enter the real shop name, full address and estimated wait. Coordinates are optional. Keep it closed until staff have confirmed the rate card, delivery coverage, tax, payment recipient and support contact. Deactivate the three sample locations. Production hides them and refuses orders for them.
-3. When staff can fulfill orders, enable **Active and visible to customers**, set the status to **Open** or **Busy** and save. Both statuses allow new orders. **Closed** stops new orders at that shop.
+3. When staff can fulfill orders, choose **Open** or **Busy** under **Shop availability** and select **Save hub**. Both options publish the location and accept orders. **Closed** keeps the shop visible and pauses orders. **Inactive** hides the shop and closes it.
 4. Choose **Recheck**. Read any reported problems and check that the customer site lists the right location. The health endpoint can return HTTP 200 with `productionReady: false` if storage works but configuration is incomplete.
 5. Before advertising the service, complete a controlled acceptance order with a non-sensitive document. Check the bill, verify the payment against the actual receipt, open the file, approve printing, verify the PIN and confirm physical deletion in storage. Verify scheduled cleanup and support arrangements separately.
 

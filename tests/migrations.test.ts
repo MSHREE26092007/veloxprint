@@ -81,6 +81,23 @@ describe("Supabase migrations and restricted database operations", () => {
       .toEqual({ auth_orders: false, anon_items: false, auth_hubs: false });
   });
 
+  it("makes an existing shop visible and eligible for ordinary checkout after publication", async () => {
+    const { order, items } = payload();
+    order.hub_id = randomUUID();
+    const id = order.hub_id;
+    await db.query("insert into public.print_hubs(id,name,address,is_active,store_status) values ($1,'City Print','15 Main Street',false,'closed')", [id]);
+    const checkout = () => db.query("select public.velox_create_order($1::jsonb,$2::jsonb)", [JSON.stringify(order), JSON.stringify(items)]);
+    await expect(checkout()).rejects.toThrow("available print hub");
+    await db.query("update public.print_hubs set is_active=true, store_status='open' where id=$1 and not is_active and store_status='closed'", [id]);
+    await db.exec("set role anon");
+    try {
+      expect(await one("select is_active, store_status from public.print_hubs where id=$1", [id]))
+        .toEqual({ is_active: true, store_status: "open" });
+    } finally { await db.exec("set role service_role"); }
+    await checkout();
+    expect(await one("select hub_id from public.orders where id=$1", [order.id])).toEqual({ hub_id: id });
+  });
+
   it("commits order and items together and rolls back an invalid item", async () => {
     const data = await createOrder();
     expect((await one<{ count: number }>("select count(*)::int count from public.order_items where order_id=$1", [data.order.id])).count).toBe(1);

@@ -10,11 +10,20 @@ test("production backend requires a real active shop, including when samples exi
     name: "Campus Gate Hub", address: "Test address, Test Campus", latitude: null, longitude: null,
     avg_wait_mins: 10, is_active: true, store_status: "open",
   };
-  const hub = await (await request.put("/api/hubs", { headers: ADMIN, data: sample })).json();
+  expect((await request.put("/api/hubs", { headers: ADMIN, data: sample })).status()).toBe(400);
+  const hidden = { ...sample, is_active: false, store_status: "closed" };
+  const hub = await (await request.put("/api/hubs", { headers: ADMIN, data: hidden })).json();
+  const publish = { id: hub.id, store_status: "open", is_active: true };
+  expect((await request.patch("/api/hubs", { headers: ADMIN, data: publish })).status()).toBe(400);
+  const edit = await request.put("/api/hubs", { headers: ADMIN, data: { ...hidden, id: hub.id, name: "QA Print Counter" } });
+  expect(edit.status()).toBe(200);
+  expect((await request.patch("/api/hubs", { data: publish })).status()).toBe(401);
   expect(await (await request.get("/api/hubs")).json()).toEqual([]);
   expect((await request.get("/api/healthz")).status()).toBe(503);
-  const update = await request.put("/api/hubs", { headers: ADMIN, data: { ...sample, id: hub.id, name: "QA Print Counter" } });
+  const update = await request.patch("/api/hubs", { headers: ADMIN, data: publish });
   expect(update.status()).toBe(200);
+  expect(await update.json()).toMatchObject({ ok: true, hub: publish });
+  expect(await (await request.get("/api/hubs?all=1", { headers: ADMIN })).json()).toMatchObject([publish]);
   const active = await request.get("/api/healthz");
   expect(active.status()).toBe(200);
   expect(await active.json()).toMatchObject({ ok: true });

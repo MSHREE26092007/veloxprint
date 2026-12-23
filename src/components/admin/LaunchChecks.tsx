@@ -66,7 +66,7 @@ export function LaunchChecks({ hubs, onAdd, onManage }: {
             <p className="flex items-center gap-2 font-bold"><Store className="size-4" />
               {real.length ? `${real.length} active shop${real.length === 1 ? "" : "s"} accepting orders` : "No real shop is accepting orders"}
             </p>
-            {!real.length && <p className="mt-1 text-xs">Add your shop or edit an existing location. Enable customer visibility and choose Open or Busy.</p>}
+            {!real.length && <p className="mt-1 text-xs">Add your shop or edit an existing location. Choose Open or Busy to accept live orders.</p>}
           </div>
           <div className="flex flex-wrap gap-2">
             {!real.length && <button type="button" onClick={onAdd} className="rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white">Set up a shop</button>}

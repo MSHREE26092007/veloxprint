@@ -193,9 +193,9 @@ export async function verifyHandover(orderId: string, code: string): Promise<Otp
   if (!res.ok && !body?.message) throw new ApiError(body?.error ?? `Handover failed (${res.status})`, res.status);
   return body as OtpResult;
 }
-export const setHubStatus = (id: string, store_status: Hub["store_status"]) =>
-  fetch("/api/hubs", { method: "PATCH", headers: { "Content-Type": "application/json", ...adminHeaders() }, body: JSON.stringify({ id, store_status }) })
-    .then(r => j<{ ok: boolean }>(r));
+export const setHubStatus = (id: string, store_status: Hub["store_status"], is_active?: boolean) =>
+  fetch("/api/hubs", { method: "PATCH", headers: { "Content-Type": "application/json", ...adminHeaders() }, body: JSON.stringify({ id, store_status, is_active }) })
+    .then(r => j<{ ok: true; hub: Hub }>(r)).then(result => result.hub);
 
 /** Fetch private files with authorization, never put the terminal secret in a URL. */
 export async function downloadFile(itemId: string, fileName: string): Promise<void> {
