@@ -11,7 +11,7 @@ import {
   Lock, ArrowRight, CheckCircle2, AlertCircle, SlidersHorizontal,
   Navigation, Crosshair, Calculator,
 } from "lucide-react";
-import { useGeolocation, formatDistance, rankHubsByDistance, pickNearestHub } from "@/lib/geo";
+import { lookupAddress, useGeolocation, formatDistance, rankHubsByDistance, pickNearestHub } from "@/lib/geo";
 import {
   BINDING_LABELS, DEFAULT_RATES, computeBill, inr, inrShort, itemTotal, parsePageRange,
   type Binding, type ColorMode, type Orientation, type PaperType, type Rates, type Sides,
@@ -85,6 +85,9 @@ export default function HomePage() {
   const [fulfillment, setFulfillment] = useState<"pickup" | "delivery">("pickup");
   const [hubId, setHubId] = useState<string>("");
   const [shareLocation, setShareLocation] = useState(false);
+  const [locatedAddress, setLocatedAddress] = useState("");
+  const [lookupStatus, setLookupStatus] = useState<"idle" | "pending" | "done" | "failed">("idle");
+  const manualAddress = useRef(false);
   const [address, setAddress] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -129,6 +132,25 @@ export default function HomePage() {
   }, [loadConfiguration]);
 
   const { loc, status: locStatus, error: locError, request: requestLocation } = useGeolocation();
+  function locate() {
+    setShareLocation(false);
+    setUserPickedHub(false);
+    setLocatedAddress("");
+    setLookupStatus("idle");
+    if (!manualAddress.current) setAddress("");
+    requestLocation(async fix => {
+      setLookupStatus("pending");
+      try {
+        const result = await lookupAddress(fix);
+        setLocatedAddress(result);
+        if (!manualAddress.current && result.length <= 450) setAddress(result);
+        setLookupStatus("done");
+      } catch {
+        setLookupStatus("failed");
+      }
+    });
+  }
+
   const [userPickedHub, setUserPickedHub] = useState(false);
 
   useEffect(() => {
@@ -554,21 +576,50 @@ export default function HomePage() {
 
         {/* Location row */}
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => { setUserPickedHub(false); requestLocation(); }}
-            disabled={locStatus === "locating"}
+          <button type="button" onClick={locate}
+            disabled={locStatus === "locating" || lookupStatus === "pending"}
             className="inline-flex items-center gap-1.5 rounded-full bg-[#4F46E5] text-white px-3 py-1.5 text-xs font-bold hover:bg-[#4338CA] disabled:opacity-60 transition">
             {locStatus === "locating" ? <Loader2 className="size-3.5 animate-spin" /> : <Crosshair className="size-3.5" />}
             {loc ? "Update my location" : "Use my location"}
           </button>
           {loc && locStatus === "granted" && (
             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2 py-1">
-              <Navigation className="size-3" /> Located · ±{Math.round(loc.accuracy)}m
+              <Navigation className="size-3" /> Accuracy ±{Math.ceil(loc.accuracy)} m
             </span>
           )}
-          {loc && !userPickedHub && !locStatus.includes("locating") && (
-            <span className="text-[11px] text-slate-400">Nearest hub auto-selected</span>
+          {loc && (
+            <a className="text-xs font-semibold text-indigo-700 underline" target="_blank" rel="noreferrer"
+              href={`https://www.google.com/maps/search/?api=1&query=${loc.lat},${loc.lng}`}>
+              Check pin in Google Maps
+            </a>
           )}
         </div>
+        <p className="text-xs text-slate-500">
+          Using your location sends coordinates to OpenStreetMap for address lookup.{" "}
+          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="underline">© OpenStreetMap contributors</a>
+        </p>
+        <div role="status" className="text-sm text-slate-700">
+          {lookupStatus === "pending" && "Finding your address…"}
+          {lookupStatus === "failed" && "We couldn’t find a street address. Try again or enter your delivery address manually."}
+          {locatedAddress && (
+            <div className="rounded-xl bg-indigo-50 p-3">
+              <strong>Detected address</strong>
+              <p className="break-words">{locatedAddress}</p>
+              <p className="mt-1 text-xs">Check the address and add your house or flat number for delivery.</p>
+              {address !== locatedAddress && locatedAddress.length <= 450 && (
+                <button type="button" className="mt-2 font-semibold text-indigo-700 underline"
+                  onClick={() => { manualAddress.current = false; setAddress(locatedAddress); }}>
+                  Use this delivery address
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        {loc && loc.accuracy > 100 && (
+          <p role="status" className="text-xs text-amber-800">
+            Approximate location. Enable precise location on your device and update your location before sharing.
+          </p>
+        )}
         {locError && (
           <p className="flex items-start gap-1.5 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
             <AlertCircle className="size-3.5 shrink-0 mt-px" /> {locError}
@@ -601,7 +652,7 @@ export default function HomePage() {
         </div>
         {fulfillment === "delivery" && (
           <div className="space-y-1.5">
-            <textarea aria-label="Delivery address" value={address} onChange={e => setAddress(e.target.value)} rows={2}
+            <textarea aria-label="Delivery address" value={address} onChange={e => { manualAddress.current = !!e.target.value.trim(); setAddress(e.target.value); }} rows={2}
               placeholder="Delivery address — hostel, block, landmark…" maxLength={450}
               className="w-full rounded-xl border border-[#E2E8F0] px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
             {loc ? (

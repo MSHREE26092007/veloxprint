@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export interface UserLocation {
   lat: number;
@@ -76,35 +76,17 @@ export function locationErrorMessage(code: number): string {
   }
 }
 
-const CACHE_KEY = "velox_location";
-
-function subscribeLocation(listener: () => void) {
-  window.addEventListener("storage", listener);
-  return () => window.removeEventListener("storage", listener);
-}
-function readLocationCache() {
-  try { return localStorage.getItem(CACHE_KEY); } catch { return null; }
-}
-
-/**
- * Browser geolocation with a cached last-known fix + status machine.
- * HTTPS-only by spec; on plain http://localhost it still works.
- */
 export function useGeolocation() {
-  const [freshLocation, setLoc] = useState<UserLocation | null>(null);
-  const rawCache = useSyncExternalStore(subscribeLocation, readLocationCache, () => null);
-  const cachedLocation = useMemo(() => {
-    try {
-      if (!rawCache) return null;
-      const parsed = JSON.parse(rawCache) as UserLocation;
-      return Number.isFinite(parsed.lat) && Math.abs(parsed.lat) <= 90 && Number.isFinite(parsed.lng) && Math.abs(parsed.lng) <= 180 && Number.isFinite(parsed.accuracy) && parsed.accuracy >= 0 ? parsed : null;
-    } catch { return null; }
-  }, [rawCache]);
-  const loc = freshLocation ?? cachedLocation;
+  const [loc, setLoc] = useState<UserLocation | null>(null);
+  useEffect(() => {
+    // Remove precise coordinates saved by previous versions.
+    try { localStorage.removeItem("velox_location"); } catch {}
+  }, []);
   const [status, setStatus] = useState<LocationStatus>("idle");
   const [error, setError] = useState<string | null>(null);
 
-  const request = useCallback((opts?: { enableHighAccuracy?: boolean }) => {
+  const request = useCallback((onFix: (fix: UserLocation) => void) => {
+    setLoc(null);
     if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
       setStatus("unavailable");
       setError(locationErrorMessage(0));
@@ -121,16 +103,28 @@ export function useGeolocation() {
         };
         setLoc(fix);
         setStatus("granted");
-        try { localStorage.setItem(CACHE_KEY, JSON.stringify(fix)); } catch {}
+        onFix(fix);
       },
       err => {
         setStatus(err.code === 1 ? "denied" : err.code === 2 ? "unavailable" : "error");
         setError(locationErrorMessage(err.code));
       },
-      { enableHighAccuracy: opts?.enableHighAccuracy ?? true, timeout: 12000, maximumAge: 60_000 },
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 },
     );
   }, []);
 
   return { loc, status, error, request };
 }
 
+
+export async function lookupAddress({ lat, lng }: UserLocation): Promise<string> {
+  const url = new URL(process.env.NEXT_PUBLIC_REVERSE_GEOCODER_URL || "https://nominatim.openstreetmap.org/reverse");
+  url.search = new URLSearchParams({ format: "jsonv2", lat: String(lat), lon: String(lng) }).toString();
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(10000), credentials: "omit", referrerPolicy: "origin",
+  });
+  if (!response.ok) throw new Error("Address lookup failed");
+  const { display_name } = await response.json();
+  if (typeof display_name !== "string" || !display_name.trim()) throw new Error("No address found");
+  return display_name.trim();
+}

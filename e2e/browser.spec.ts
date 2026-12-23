@@ -381,7 +381,7 @@ test("operator sees a failed readiness check and can set up a shop", async ({ pa
 });
 
 test("delivery review keeps location optional and handles a price change before upload", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("velox_location", JSON.stringify({ lat: 13.0827, lng: 80.2707, accuracy: 10 })));
+  await page.addInitScript(() => localStorage.setItem("velox_location", JSON.stringify({ lat: 0, lng: 0, accuracy: 10 })));
   await page.route("**/api/hubs", route => route.fulfill({ json: [openHub] }));
   await page.goto("/");
   await page.getByLabel("Upload documents").setInputFiles({ name: "delivery.pdf", mimeType: "application/pdf", buffer: await pdfBytes() });
@@ -394,6 +394,16 @@ test("delivery review keeps location optional and handles a price change before 
   await expect(dialog.getByText("Main Street Building 4, Floor 1", { exact: true })).toBeVisible();
   await expect(dialog.getByText("₹31.00")).toBeVisible();
   await dialog.getByRole("button", { name: "Edit" }).click();
+  const detected = "Raja Muthiah Road, Periamet, Chennai, Tamil Nadu, 600012, India";
+  await page.route("https://nominatim.openstreetmap.org/reverse**", route => route.fulfill({ json: { display_name: detected } }));
+  await page.context().grantPermissions(["geolocation"]);
+  await page.context().setGeolocation({ latitude: 13.0827, longitude: 80.2707, accuracy: 10 });
+  await page.getByRole("button", { name: "Use my location" }).click();
+  await expect(page.getByText(detected, { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Delivery address")).toHaveValue(/Main Street/);
+  await page.getByLabel("Delivery address").fill("");
+  await page.getByRole("button", { name: "Update my location" }).click();
+  await expect(page.getByLabel("Delivery address")).toHaveValue(detected);
   await page.getByLabel("Include GPS coordinates").check();
   await page.getByRole("button", { name: /Review order/ }).click();
   await expect(dialog.getByText(/GPS 13.08270, 80.27070/)).toBeVisible();
