@@ -75,7 +75,8 @@ for (const delivery of [false, true]) {
       const image = await sharp({ create: { width: 310, height: 490, channels: 3, background: "#e0e7ff" } }).png().toBuffer();
       await input.setInputFiles({ name: "test.png", mimeType: "image/png", buffer: image });
     }
-    const id = await customer.getByLabel("Test UPI transaction ID").inputValue();
+    const id = delivery ? "TEST-" + ticket.orderNumber.slice(4).toUpperCase() : "TEST-DEMO123";
+    await expect(customer.getByLabel("Test UPI transaction ID")).toHaveValue(id);
     await customer.getByText("Submit test payment proof").click();
     await expect(customer.getByRole("status")).toHaveText("Proof under review");
     await mode.getByText("Test UPI proofs (1)").click();
