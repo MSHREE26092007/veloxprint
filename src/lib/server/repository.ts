@@ -6,7 +6,7 @@ import { normalizePhone, phoneLookupVariants } from "@/lib/customer";
 import type { Order, OrderItem, PrintHub } from "@/types/print";
 import type { OtpVerdict } from "@/lib/otp";
 import type { PaymentConfirmation } from "./orders";
-import { acceptsOrders, allowsPrivateTest, isSampleHub } from "@/lib/hubs";
+import { acceptsOrders, allowsPrivateTest, isSampleHub, shopReadinessProblems } from "@/lib/hubs";
 import { ApiError, verifyReviewedTotal } from "./http";
 
 /** SQLite is loaded only in local mode; importing this module never opens a database on disk. */
@@ -113,7 +113,13 @@ export async function saveHubDb(input: HubInput): Promise<PrintHub> {
       avg_wait_mins=excluded.avg_wait_mins,is_active=excluded.is_active,store_status=excluded.store_status`)
       .run(hub.id, hub.name, hub.address, hub.latitude, hub.longitude, hub.avg_wait_mins, hub.is_active ? 1 : 0, hub.store_status);
   } else {
-    const sb = await service(); const { error } = await sb.from("print_hubs").upsert(hub); fail(error);
+    const sb = await service();
+    const { data, error } = await sb.from("print_hubs").upsert(hub, { onConflict: "id" }).select("*").single();
+    fail(error);
+    if (!data || data.id !== hub.id || data.is_active !== hub.is_active || data.store_status !== hub.store_status) {
+      throw new ApiError("The database did not confirm the requested shop availability. Refresh before editing again.", 409);
+    }
+    return data as PrintHub;
   }
   return hub;
 }
@@ -443,11 +449,7 @@ export async function checkBackendHealthDb(): Promise<{ ok: boolean; problems: s
       }
     }
     await getRatesDb();
-    const hubs = await listHubs();
-    if (!hubs.some(h => acceptsOrders(h) && (process.env.NODE_ENV !== "production" || !isSampleHub(h)))) problems.push("Configure at least one active, open print hub.");
-    if (process.env.NODE_ENV === "production" && hubs.some(isSampleHub)) {
-      problems.push("Replace the sample print hubs with your real shop details.");
-    }
+    problems.push(...shopReadinessProblems(await listHubs(true), process.env.NODE_ENV === "production"));
   } catch { problems.push("The configured database or storage is unavailable. Check credentials and migrations."); }
   return { ok: problems.length === 0, problems };
 }

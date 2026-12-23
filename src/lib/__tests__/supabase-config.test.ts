@@ -72,6 +72,7 @@ describe("Supabase native and legacy environment variables", () => {
     expect(await server.createServiceSupabase()).toBe(sdk.service);
     expect(sdk.createServiceClient).toHaveBeenCalledTimes(1);
     expect(sdk.createServiceClient).toHaveBeenCalledWith(url, secretKey, {
+      global: { fetch: expect.any(Function) },
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     });
     expect(productionMisconfig()).toEqual([]);

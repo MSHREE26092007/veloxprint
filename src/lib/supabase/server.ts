@@ -33,6 +33,7 @@ export async function createServiceSupabase(): Promise<SupabaseClient | null> {
     throw new Error("Supabase configuration is incomplete: set the URL, a public publishable or anon key, and a server-only secret or service role key.");
   }
   service ??= createClient(url, secretKey, {
+    global: { fetch: (url, init) => fetch(url, { ...init, cache: "no-store" }) },
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
   return service;

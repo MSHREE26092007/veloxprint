@@ -19,3 +19,19 @@ export function preferredHub(hubs: PrintHub[], savedId: string | null) {
     ?? hubs.find(h => h.is_active && h.store_status === "open")
     ?? hubs.find(acceptsOrders);
 }
+
+export function shopReadinessProblems(hubs: PrintHub[], production: boolean): string[] {
+  const real = production ? hubs.filter(h => !isSampleHub(h)) : hubs;
+  const problems: string[] = [];
+  if (!real.length) {
+    problems.push(hubs.length ? "Only sample shops exist. Save a real shop with its own name and address." : "No shop has been saved in this database. Add a shop in Rates & Shops.");
+  } else if (!real.some(h => h.is_active)) {
+    problems.push("All real shops are inactive. Edit a shop, enable Active and visible to customers, and save.");
+  } else if (!real.some(acceptsOrders)) {
+    problems.push("All active shops are closed. Set an active shop to Open or Busy.");
+  }
+  if (production && hubs.some(h => h.is_active && isSampleHub(h))) {
+    problems.push("Replace or deactivate the active sample print hubs.");
+  }
+  return problems;
+}

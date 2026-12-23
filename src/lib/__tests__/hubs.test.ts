@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptsOrders, isSampleHub, preferredHub } from "../hubs";
+import { acceptsOrders, isSampleHub, preferredHub, shopReadinessProblems } from "../hubs";
 import type { PrintHub } from "@/types/print";
 
 const open: PrintHub = { id: "a", name: "City Print", address: "123 Main St", is_active: true, avg_wait_mins: 5, store_status: "open" };
@@ -23,4 +23,14 @@ describe("shop availability", () => {
     }
     expect(isSampleHub(open)).toBe(false);
   });
+});
+
+it("distinguishes missing, sample, inactive and closed shops from a published shop", () => {
+  const demo = { ...open, name: "Campus Gate Hub" };
+  expect(shopReadinessProblems([], true)[0]).toMatch(/No shop/);
+  expect(shopReadinessProblems([demo], true)[0]).toMatch(/Only sample/);
+  expect(shopReadinessProblems([inactive], true)[0]).toMatch(/inactive/);
+  expect(shopReadinessProblems([inactive, closed], true)[0]).toMatch(/closed/);
+  expect(shopReadinessProblems([open, { ...demo, is_active: false }], true)).toEqual([]);
+  expect(shopReadinessProblems([busy], true)).toEqual([]);
 });

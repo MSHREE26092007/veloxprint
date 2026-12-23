@@ -49,7 +49,14 @@ export async function PUT(req: NextRequest) {
       avg_wait_mins: body.avg_wait_mins, is_active: body.is_active,
       store_status: body.store_status as HubInput["store_status"],
     };
-    return json(await saveHubDb(input));
+    if (process.env.NODE_ENV === "production" && input.is_active && isSampleHub(input)) {
+      throw new ApiError("This sample name is hidden from customers. Enter your real shop name and address before activating it.");
+    }
+    const saved = await saveHubDb(input);
+    if (saved.is_active && !(await listHubs()).some(h => h.id === saved.id && h.store_status === saved.store_status)) {
+      throw new ApiError("Shop saved but missing from the active listing. Refresh Rates & Shops before retrying.", 409);
+    }
+    return json(saved);
   } catch (error) { return apiError(error); }
 }
 
