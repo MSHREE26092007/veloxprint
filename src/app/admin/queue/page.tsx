@@ -11,6 +11,7 @@ import {
   downloadFile, purgeOrder, getAdminSecret, setAdminSecret, saveHub, ApiError, type Hub,
 } from "@/lib/api";
 import { DEFAULT_RATES, inr, inrShort, BINDING_LABELS, PAPER_LABELS, type Rates } from "@/lib/pricing";
+import { TestMode } from "@/components/admin/TestMode";
 import { PrivateTestLink } from "@/components/admin/PrivateTestLink";
 import { LaunchChecks } from "@/components/admin/LaunchChecks";
 import { HandoverModal } from "@/components/HandoverModal";
@@ -292,6 +293,7 @@ export default function AdminQueuePage() {
         <span className="inline-flex items-center gap-1.5"><KeyRound className="size-3.5" /> 3. Verify PIN at handover</span>
       </div>
 
+      <TestMode />
       <PrivateTestLink hubs={hubs} />
 
       <form onSubmit={event => { event.preventDefault(); void searchOrders(searchInput); }} className="rounded-2xl bg-white border border-slate-200 p-3 space-y-2">

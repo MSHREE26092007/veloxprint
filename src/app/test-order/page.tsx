@@ -8,7 +8,7 @@ import { detectPages, MAX_FILE_BYTES } from "@/lib/pdfParser";
 import { makeSamplePdf } from "@/lib/samplePdf";
 
 type Settings = Omit<ItemSpec, "billablePages"> & { orientation: Orientation; pageRange: string };
-type Session = { name: string; rates: Rates; expires: number };
+type Session = { simulation?: boolean; name: string; rates: Rates; expires: number };
 type Receipt = { orderNumber: string; pickupPin: string; orderStatus: string };
 const field = "mt-1.5 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-900 focus:border-indigo-500";
 const panel = "rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6";
@@ -21,7 +21,7 @@ const options = {
 };
 
 async function request<T>(pass: string, body?: FormData): Promise<T> {
-  const response = await fetch("/api/test-orders", {
+  const response = await fetch(pass.startsWith("sim.") ? "/api/simulation" : "/api/test-orders", {
     method: body ? "POST" : "GET", cache: "no-store", headers: { "x-velox-test": pass }, body,
   });
   const data = await response.json();
@@ -60,6 +60,31 @@ export default function TestOrderPage() {
     finally { setBusy(null); }
   }
 
+  const [status, setStatus] = useState("");
+  useEffect(() => {
+    if (!session?.simulation || !receipt) return;
+    const channel = new BroadcastChannel(pass.current);
+    const send = () => channel.postMessage({ ticket: receipt });
+    channel.onmessage = ({ data }) => {
+      if (data.id === receipt.orderNumber) setStatus(data.status);
+    };
+    send();
+    const retry = setInterval(send, 3000);
+    const timer = setTimeout(() => {
+      clearInterval(retry); channel.close(); setStatus("Session expired. Renew from admin.");
+    }, session.expires - Date.now());
+    return () => { clearTimeout(timer); clearInterval(retry); channel.close(); };
+  }, [receipt, session]);
+
+  if (session?.simulation && receipt) return <section className={panel + " mx-auto max-w-xl space-y-4"}>
+    <h1 className="text-xl font-bold">Payment simulated · ₹0 charged</h1>
+    <strong>{receipt.orderNumber}</strong>
+    <p role="status">{status || "Waiting for the original admin tab. If closed, restart from admin."}</p>
+    <p>Test pickup PIN <strong className="font-mono text-xl">{receipt.pickupPin}</strong></p>
+    <p>Follow progress here while you advance the test order in admin. The PDF was discarded.</p>
+    {status === "Collected" && <button className={field} onClick={() => { setReceipt(null); setStatus(""); }}>Test another PDF</button>}
+  </section>;
+
   if (!session) return <section className={panel}>
     <LockKeyhole className="mb-3 size-6 text-indigo-600" />
     <h1 className="text-xl font-bold">Private customer checkout</h1>
@@ -91,7 +116,7 @@ export default function TestOrderPage() {
     form.set("file_test", pdf.file);
     try {
       const created = await request<Receipt>(pass.current, form);
-      pass.current = "";
+      if (!session?.simulation) pass.current = "";
       setPdf(null); setReceipt(created);
     } catch (e) {
       setError(e instanceof Error && !(e instanceof SyntaxError) && !(e instanceof TypeError)
@@ -103,10 +128,10 @@ export default function TestOrderPage() {
   return <div className="mx-auto max-w-5xl space-y-5">
     <header>
       <p className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-800">
-        <LockKeyhole className="size-3.5" /> Private test · {session.name} · Shop closed
+        <LockKeyhole className="size-3.5" /> {session.simulation ? "Test mode · Simulated payment" : `Private test · ${session.name} · Shop closed`}
       </p>
       <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Print a PDF</h1>
-      <p className="mt-1 text-sm text-slate-600">One test order · Submit by {new Date(session.expires).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} · No payment required</p>
+      <p className="mt-1 text-sm text-slate-600">{session.simulation ? "Test checkout" : "One test order"} · Submit by {new Date(session.expires).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} · No payment required</p>
     </header>
     <form onSubmit={e => { e.preventDefault(); void submit(); }} className="grid items-start gap-5 lg:grid-cols-[1fr_320px]">
       <fieldset disabled={!!busy} className={panel + " min-w-0 space-y-5"}>
@@ -146,10 +171,10 @@ export default function TestOrderPage() {
           <p className="flex justify-between font-semibold">Regular price <span>{bill ? inr(bill.total) : "—"}</span></p>
           <p className="flex justify-between border-t border-slate-200 pt-4 text-lg font-extrabold text-slate-900">Test total <span>₹0.00</span></p>
         </div>
-        <p className="text-xs leading-relaxed text-slate-600">Use a non-sensitive PDF. It goes to the real private queue. Approval changes its status without starting a printer.</p>
+        <p className="text-xs leading-relaxed text-slate-600">{session.simulation ? "The server checks and discards your PDF. No real payment, print job or sale." : "Use a non-sensitive PDF. It goes to the real private queue. Approval changes its status without starting a printer."}</p>
         {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p>}
         <button disabled={!bill || !!busy} className="w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-bold text-white hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-500">
-          {busy === "sending" ? "Uploading…" : "Place ₹0 test order"}
+          {busy === "sending" ? "Uploading…" : session.simulation ? "Simulate payment" : "Place ₹0 test order"}
         </button>
       </aside>
     </form>
