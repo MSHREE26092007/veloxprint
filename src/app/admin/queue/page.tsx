@@ -13,6 +13,7 @@ import {
 import { DEFAULT_RATES, inr, inrShort, BINDING_LABELS, PAPER_LABELS, type Rates } from "@/lib/pricing";
 import { TestMode } from "@/components/admin/TestMode";
 import { PrivateTestLink } from "@/components/admin/PrivateTestLink";
+import { acceptsOrders, isSampleHub } from "@/lib/hubs";
 import { LaunchChecks } from "@/components/admin/LaunchChecks";
 import { HandoverModal } from "@/components/HandoverModal";
 import { PaymentConfirmationModal } from "@/components/admin/PaymentConfirmationModal";
@@ -324,6 +325,18 @@ export default function AdminQueuePage() {
         setDrawer(true);
         requestAnimationFrame(() => document.getElementById("rate-card")?.scrollIntoView({ block: "start" }));
       }} />
+
+      {!hubs.some(h => acceptsOrders(h) && !isSampleHub(h)) && hubs.filter(h => !isSampleHub(h)).map(h => (
+        <section key={h.id} className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">
+          <strong>{h.name} · {h.is_active ? "Closed" : "Inactive"}</strong>
+          <p className="mb-3 break-words">{h.address}</p>
+          <button type="button" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white"
+            onClick={() => setHubEditor({ ...h, is_active: true, store_status: "open" })}>
+            Review and open shop
+          </button>
+          <p className="mt-2 text-xs">Check the details, then choose Save hub to publish this location and accept live orders.</p>
+        </section>
+      ))}
 
       {/* Rate card drawer */}
       <AnimatePresence initial={false}>

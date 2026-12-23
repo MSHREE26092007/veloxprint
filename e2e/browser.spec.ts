@@ -352,6 +352,32 @@ test("no shops pauses checkout and direct UPI, rechecking restores a draft", asy
   await expect(page.getByRole("link", { name: "Open UPI app" })).toHaveCount(0);
 });
 
+test("operator can reopen an inactive shop without creating a duplicate", async ({ page }) => {
+  let published = false;
+  await page.route("**/api/orders", route => route.fulfill({ json: [] }));
+  await page.route("**/api/hubs?all=1", route => route.fulfill({ json: [
+    published ? openHub : { ...openHub, is_active: false, store_status: "closed" },
+  ] }));
+  await page.route("**/api/hubs", route => {
+    if (route.request().method() === "PUT") {
+      expect(route.request().postDataJSON()).toMatchObject({ id: openHub.id, is_active: true, store_status: "open" });
+      published = true;
+      return route.fulfill({ json: openHub });
+    }
+    return route.fulfill({ json: published ? [openHub] : [] });
+  });
+  await page.goto("/admin/queue");
+  await page.locator('input[type="password"]').fill(ADMIN["x-velox-admin"]);
+  await page.getByRole("button", { name: "Unlock terminal" }).click();
+  const reopen = page.getByRole("button", { name: "Review and open shop" });
+  await reopen.click();
+  await expect(page.getByLabel("Shop name")).toHaveValue(openHub.name);
+  expect(published).toBe(false);
+  await page.getByRole("button", { name: "Save hub" }).click();
+  await expect(reopen).toHaveCount(0);
+  expect(published).toBe(true);
+});
+
 test("operator sees a failed readiness check and can set up a shop", async ({ page }) => {
   let added = false;
   await page.route("**/api/hubs?all=1", route => route.fulfill({ json: added ? [openHub] : [] }));
