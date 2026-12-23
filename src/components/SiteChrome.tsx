@@ -23,6 +23,17 @@ export function SiteChrome({ children, instagramUrl, instagramLabel }: {
   const pathname = usePathname();
   const admin = pathname === "/admin" || pathname.startsWith("/admin/");
 
+  // Keep storefront payment links and shop controls out of private checkout.
+  if (pathname === "/test-order") return <>
+    <header className="border-b border-slate-200 bg-white">
+      <div className="mx-auto flex max-w-5xl items-center gap-3 px-4 py-4 font-bold">
+        <Printer className="size-5 text-indigo-600" />VeloxPrint
+        <span className="ml-auto rounded-full bg-indigo-50 px-3 py-1 text-xs text-indigo-800">Private test · ₹0 charged</span>
+      </div>
+    </header>
+    <main className="mx-auto w-full min-w-0 max-w-5xl px-4 py-6">{children}</main>
+  </>;
+
   if (admin) return (
     <>
       <header className="sticky top-0 z-40 border-b border-slate-800 bg-slate-950/95 text-white backdrop-blur">

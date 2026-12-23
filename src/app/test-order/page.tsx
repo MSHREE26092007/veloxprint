@@ -5,10 +5,12 @@ import { CheckCircle2, FileText, LockKeyhole, UploadCloud } from "lucide-react";
 import { BINDING_LABELS, PAPER_LABELS, computeBill, inr, parsePageRange,
   type ItemSpec, type Orientation, type Rates } from "@/lib/pricing";
 import { detectPages, MAX_FILE_BYTES } from "@/lib/pdfParser";
+import { TestOrderReceipt } from "@/components/TestReceipt";
+import type { TestReceipt } from "@/lib/simulation";
 import { makeSamplePdf } from "@/lib/samplePdf";
 
 type Settings = Omit<ItemSpec, "billablePages"> & { orientation: Orientation; pageRange: string };
-type Session = { simulation?: boolean; name: string; rates: Rates; expires: number };
+type Session = { simulation?: boolean; adminOrigin?: string | null; name: string; rates: Rates; expires: number };
 type Receipt = { orderNumber: string; pickupPin: string; orderStatus: string };
 const field = "mt-1.5 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-900 focus:border-indigo-500";
 const panel = "rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6";
@@ -37,6 +39,8 @@ export default function TestOrderPage() {
     orientation: "auto", binding: "loose", pageRange: "all", copies: 1 });
   const [busy, setBusy] = useState<"reading" | "sending" | null>(null);
   const [error, setError] = useState("");
+  const [test, setTest] = useState<{ receipt: TestReceipt; pass: string } | null>(null);
+  const [fulfillment, setFulfillment] = useState<"pickup" | "delivery">("pickup");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
 
   useEffect(() => {
@@ -60,30 +64,17 @@ export default function TestOrderPage() {
     finally { setBusy(null); }
   }
 
-  const [status, setStatus] = useState("");
   useEffect(() => {
-    if (!session?.simulation || !receipt) return;
-    const channel = new BroadcastChannel(pass.current);
-    const send = () => channel.postMessage({ ticket: receipt });
-    channel.onmessage = ({ data }) => {
-      if (data.id === receipt.orderNumber) setStatus(data.status);
-    };
-    send();
-    const retry = setInterval(send, 3000);
+    if (!session?.simulation) return;
     const timer = setTimeout(() => {
-      clearInterval(retry); channel.close(); setStatus("Session expired. Renew from admin.");
-    }, session.expires - Date.now());
-    return () => { clearTimeout(timer); clearInterval(retry); channel.close(); };
-  }, [receipt, session]);
+      pass.current = ""; setTest(null); setSession(null); setPdf(null);
+      setError("Session expired. Renew the test link from admin.");
+    }, Math.max(0, session.expires - Date.now()));
+    return () => clearTimeout(timer);
+  }, [session]);
 
-  if (session?.simulation && receipt) return <section className={panel + " mx-auto max-w-xl space-y-4"}>
-    <h1 className="text-xl font-bold">Payment simulated · ₹0 charged</h1>
-    <strong>{receipt.orderNumber}</strong>
-    <p role="status">{status || "Waiting for the original admin tab. If closed, restart from admin."}</p>
-    <p>Test pickup PIN <strong className="font-mono text-xl">{receipt.pickupPin}</strong></p>
-    <p>Follow progress here while you advance the test order in admin. The PDF was discarded.</p>
-    {status === "Collected" && <button className={field} onClick={() => { setReceipt(null); setStatus(""); }}>Test another PDF</button>}
-  </section>;
+  if (test && session?.simulation) return <TestOrderReceipt receipt={test.receipt} pass={test.pass}
+    adminOrigin={session.adminOrigin ?? null} onReset={() => setTest(null)} />;
 
   if (!session) return <section className={panel}>
     <LockKeyhole className="mb-3 size-6 text-indigo-600" />
@@ -105,7 +96,7 @@ export default function TestOrderPage() {
 
   const pages = pdf ? parsePageRange(settings.pageRange, pdf.pages) : null;
   const valid = pages?.length && Number.isInteger(settings.copies) && settings.copies >= 1 && settings.copies <= 100;
-  const bill = valid ? computeBill([{ ...settings, billablePages: pages!.length }], "pickup",
+  const bill = valid ? computeBill([{ ...settings, billablePages: pages!.length }], fulfillment,
     session.rates.gstPercent > 0, session.rates) : null;
 
   async function submit() {
@@ -115,9 +106,15 @@ export default function TestOrderPage() {
     form.set("meta", JSON.stringify({ expectedTotalPaise: Math.round(bill.total * 100), items: [{ ...settings, id: "test" }] }));
     form.set("file_test", pdf.file);
     try {
-      const created = await request<Receipt>(pass.current, form);
-      if (!session?.simulation) pass.current = "";
-      setPdf(null); setReceipt(created);
+      if (session?.simulation) {
+        form.set("fulfillment", fulfillment);
+        const receipt = await request<TestReceipt>(pass.current, form);
+        if (pass.current) setTest({ receipt, pass: pass.current });
+      } else {
+        const created = await request<Receipt>(pass.current, form);
+        pass.current = ""; setReceipt(created);
+      }
+      setPdf(null);
     } catch (e) {
       setError(e instanceof Error && !(e instanceof SyntaxError) && !(e instanceof TypeError)
         ? e.message : "Response interrupted. Retry with the same PDF and settings or check the queue.");
@@ -160,12 +157,19 @@ export default function TestOrderPage() {
         </div>
       </fieldset>
       <aside className={panel + " space-y-4"}>
-        <h2 className="font-extrabold">Pickup summary</h2>
+        {session.simulation && <label className="block text-sm font-bold">Test fulfillment
+          <select className={field} value={fulfillment} disabled={!!busy}
+            onChange={e => setFulfillment(e.target.value === "delivery" ? "delivery" : "pickup")}>
+            <option value="pickup">Pickup</option><option value="delivery">Delivery (simulated)</option>
+          </select>
+        </label>}
+        <h2 className="font-extrabold">{fulfillment === "pickup" ? "Pickup" : "Delivery"} summary</h2>
         <div aria-live="polite" className="space-y-3 text-sm text-slate-600">
           <p>{pages ? `${pages.length} selected × ${settings.copies} copies` : "Select your PDF and pages"}</p>
           {bill && <>
             <p className="flex justify-between">Printing <span>{inr(bill.subtotal - bill.bindingTotal)}</span></p>
             <p className="flex justify-between">Finishing <span>{inr(bill.bindingTotal)}</span></p>
+            {fulfillment === "delivery" && <p className="flex justify-between">Delivery <span>{inr(bill.deliveryFee)}</span></p>}
             {bill.gst > 0 && <p className="flex justify-between">GST <span>{inr(bill.gst)}</span></p>}
           </>}
           <p className="flex justify-between font-semibold">Regular price <span>{bill ? inr(bill.total) : "—"}</span></p>
@@ -174,7 +178,7 @@ export default function TestOrderPage() {
         <p className="text-xs leading-relaxed text-slate-600">{session.simulation ? "The server checks and discards your PDF. No real payment, print job or sale." : "Use a non-sensitive PDF. It goes to the real private queue. Approval changes its status without starting a printer."}</p>
         {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p>}
         <button disabled={!bill || !!busy} className="w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-bold text-white hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-500">
-          {busy === "sending" ? "Uploading…" : session.simulation ? "Simulate payment" : "Place ₹0 test order"}
+          {busy === "sending" ? "Uploading…" : session.simulation ? "Place test order" : "Place ₹0 test order"}
         </button>
       </aside>
     </form>

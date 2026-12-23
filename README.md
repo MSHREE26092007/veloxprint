@@ -75,6 +75,19 @@ The operator applies the displayed print specifications in the printer dialog. T
 
 Operator API responses omit the customer's PIN and internal storage paths. Three incorrect handover codes trigger a 15-minute lockout. Recovery has its own five-attempt lockout.
 
+## Private Test mode
+
+Leave the shop closed. In the unlocked admin queue, select **Start Test mode** and click **Open test customer dashboard** directly. Keep both tabs open in the same browser. Use the one-hour link privately. When testing with separate domains, the customer tab needs the original admin tab as its opener.
+
+1. Upload a non-sensitive PDF or use the sample. Select print options and pickup or delivery, then **Place test order**.
+2. Choose **Use sample proof** or enter a fictional UPI transaction ID and attach a test PNG or JPEG up to 4 MB. Select **Submit test payment proof**. Never transfer money.
+3. In the Test mode panel choose **Test UPI proofs** → **Review test UPI proof**. Compare the ID, screenshot and amount, check the simulation box and confirm.
+4. Approve test printing, mark ready or send the test delivery, and enter the customer's test PIN to finish.
+
+The simulation uses the rate card, discards the PDF after validation, and re-encodes the image without storing it. The queue and proof are held in the two tabs. The operator must authorize every status change. No production order, sale, payment, printer job or dispatch is created. Closing or refreshing admin, locking the terminal, ending the test or renewing clears the admin queue. A previously issued link expires after one hour and cannot connect to the new queue. The separate 15-minute hidden-shop flow still uses the private order queue.
+
+For local split-site testing after a standard local build, run `E2E_SPLIT_SITES=1 npm run test:e2e -- simulation.browser`. This uses local loopback hosts and the isolated test database.
+
 ## Payments
 
 ### Counter payment and manual UPI

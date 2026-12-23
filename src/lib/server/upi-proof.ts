@@ -10,7 +10,7 @@ import type { Order } from "@/types/print";
 import { ApiError } from "./http";
 import { BUCKET, mode, saveProofReference } from "./repository";
 
-async function cleanScreenshot(file: FormDataEntryValue | null) {
+export async function cleanScreenshot(file: FormDataEntryValue | null) {
   if (!(file instanceof File) || !file.size) throw new ApiError("Choose a payment screenshot.");
   if (file.size > MAX_FILE_BYTES) throw new ApiError("Choose a screenshot of 4 MB or less.", 413);
   const bytes = Buffer.from(await file.arrayBuffer());
