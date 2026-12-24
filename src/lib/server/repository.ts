@@ -143,6 +143,9 @@ export async function setHubStatusDb(shop: PrintHub, status: PrintHub["store_sta
     .update({ store_status: status, is_active: active })
     .eq("id", shop.id).eq("store_status", shop.store_status).eq("is_active", shop.is_active)
     .select("id,store_status,is_active").maybeSingle();
+  if (error?.code === "42501") {
+    throw new ApiError("Supabase denied the shop update. Check the server key and print_hubs update permissions in the connected project.", 403);
+  }
   fail(error);
   if (!data || data.id !== shop.id || data.is_active !== active || data.store_status !== status)
     throw new ApiError(conflict, 409);

@@ -355,6 +355,7 @@ test("no shops pauses checkout and direct UPI, rechecking restores a draft", asy
 test("operator can reopen an inactive shop without creating a duplicate", async ({ page }) => {
   const shop = { ...openHub, store_status: "open", avg_wait_mins: 0 };
   let published = false;
+  let publicReadAfterSave = false;
   await page.route("**/api/orders", route => route.fulfill({ json: [] }));
   await page.route("**/api/hubs?all=1", route => route.fulfill({ json: [
     published ? shop : { ...shop, is_active: false, store_status: "closed" },
@@ -365,20 +366,21 @@ test("operator can reopen an inactive shop without creating a duplicate", async 
       published = true;
       return route.fulfill({ json: { ok: true, hub: shop } });
     }
+    if (published && !route.request().headers()["x-velox-admin"]) publicReadAfterSave = true;
     return route.fulfill({ json: published ? [shop] : [] });
   });
-  await page.goto("/admin/queue");
+  await page.goto("/admin/queue#open-shop");
+  const reopen = page.getByRole("button", { name: "Open for live orders" });
+  await expect(reopen).toHaveCount(0);
   await page.locator('input[type="password"]').fill(ADMIN["x-velox-admin"]);
   await page.getByRole("button", { name: "Unlock terminal" }).click();
-  const reopen = page.getByRole("button", { name: "Review and open shop" });
-  await reopen.click();
-  await expect(page.getByLabel("Shop name")).toHaveValue(openHub.name);
-  await expect(page.getByLabel("Shop availability")).toHaveValue("open");
+  await expect(page.getByRole("region", { name: shop.name })).toContainText(shop.address);
   expect(published).toBe(false);
-  await page.getByRole("button", { name: "Save hub" }).click();
+  await reopen.click();
+  await expect(page.getByText(/Visible to customers and accepting orders/)).toBeVisible();
   await expect(reopen).toHaveCount(0);
   expect(published).toBe(true);
-  await expect(page.getByText(/Visible to customers and accepting orders/)).toBeVisible();
+  expect(publicReadAfterSave).toBe(true);
   await page.reload();
   await expect(page.getByText("1 active shop accepting orders")).toBeAttached();
   await expect(reopen).toHaveCount(0);

@@ -59,6 +59,8 @@ export default function AdminQueuePage() {
   const [filter, setFilter] = useState<OrderFilter>("all");
   const [error, setError] = useState<string | null>(null);
   const [downloadId, setDownloadId] = useState<string | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
+  const [publicationError, setPublicationError] = useState<string | null>(null);
   const [savedShop, setSavedShop] = useState<Hub | null>(null);
   const [hubEditor, setHubEditor] = useState<Hub | "new" | null>(null);
   const [searchInput, setSearchInput] = useState("");
@@ -82,6 +84,7 @@ export default function AdminQueuePage() {
   const resetTerminal = useCallback((message?: string) => {
     ++authSequence.current; ++loadSequence.current; ++searchSequence.current;
     pendingLoad.current = null; searchRef.current = "";
+    setOpening(null); setPublicationError(null);
     setAdminSecret(null); setOrders([]); setHubs([]); setSavedShop(null); setLocked(true);
     setSecretInput(""); setUnlockError(message ?? null); setError(null);
     setSearchInput(""); setActiveSearch(""); setSearching(false); setRefreshing(false); setFilter("all");
@@ -207,6 +210,40 @@ export default function AdminQueuePage() {
       if (saved) { setRates(saved); setDraft(saved); setSavedMsg(true); setTimeout(() => setSavedMsg(false), 2000); }
     } finally { setSaving(false); }
   }
+  async function openShop(shop: Hub) {
+    if (opening) return;
+    const generation = authSequence.current;
+    setPublicationError(null);
+    setSavedShop(null);
+    setOpening(shop.id);
+    try {
+      await setHubStatus(shop.id, "open", true);
+      // Recheck without operator headers so a hidden row can't appear as a successful launch.
+      const publicShops = await fetchHubs();
+      const listed = publicShops.find(h => h.id === shop.id && acceptsOrders(h));
+      if (!listed) throw new Error("The storefront still cannot see this shop. Check Launch checks before taking orders.");
+      if (generation === authSequence.current) setSavedShop(listed);
+    } catch (cause) {
+      if (generation !== authSequence.current) return;
+      if (cause instanceof ApiError && cause.status === 401) {
+        resetTerminal("Unlock the terminal again to open the shop.");
+        return;
+      }
+      setPublicationError(cause instanceof Error ? cause.message : "Could not verify publication. Check the customer site.");
+    } finally {
+      if (generation === authSequence.current) {
+        await load();
+        if (generation === authSequence.current) setOpening(null);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!locked && window.location.hash === "#open-shop") {
+      document.getElementById("open-shop")?.scrollIntoView({ block: "start" });
+    }
+  }, [locked]);
+
   async function cycleHubStatus(hub: Hub) {
     const next: Hub["store_status"] = hub.store_status === "open" ? "busy" : hub.store_status === "busy" ? "closed" : "open";
     const saved = await act(() => setHubStatus(hub.id, next));
@@ -298,6 +335,38 @@ export default function AdminQueuePage() {
         <span className="inline-flex items-center gap-1.5"><KeyRound className="size-3.5" /> 3. Verify PIN at handover</span>
       </div>
 
+      <div id="open-shop" className="scroll-mt-20 space-y-3 empty:hidden">
+        {savedShop && <div role="status" className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+          <CheckCircle2 className="size-4 shrink-0" />
+          <span className="flex-1">{savedShop.name} saved. {acceptsOrders(savedShop)
+            ? "Visible to customers and accepting orders." : savedShop.is_active ? "Visible but closed." : "Hidden from customers."}</span>
+          <button type="button" aria-label="Dismiss shop confirmation" onClick={() => setSavedShop(null)}><X className="size-4" /></button>
+        </div>}
+        {publicationError && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{publicationError}</p>}
+        {!hubs.some(h => acceptsOrders(h) && !isSampleHub(h)) && hubs.filter(h => !isSampleHub(h)).map(h => (
+          <section key={h.id} aria-label={h.name} className="rounded-2xl border border-indigo-200 bg-white p-4 text-sm shadow-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <Store className="size-4 text-indigo-600" />
+              <h2 className="break-words font-bold">{h.name}</h2>
+              <span className="rounded-full bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-900">{h.is_active ? "Closed" : "Inactive"}</span>
+            </div>
+            <p className="mt-1 break-words text-slate-600">{h.address}</p>
+            <p className="mt-3 text-xs text-slate-600">Opening this shop publishes its address and accepts real pickup and delivery orders.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" disabled={!!opening} onClick={() => void openShop(h)}
+                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-60">
+                {opening === h.id && <Loader2 className="size-4 animate-spin" />}
+                {opening === h.id ? "Checking storefront…" : "Open for live orders"}
+              </button>
+              <button type="button" disabled={!!opening} onClick={() => setHubEditor(h)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs font-bold text-indigo-700">
+                Edit details
+              </button>
+            </div>
+          </section>
+        ))}
+      </div>
+
       <TestMode />
       <PrivateTestLink hubs={hubs} />
 
@@ -325,28 +394,10 @@ export default function AdminQueuePage() {
         ))}
       </div>
 
-      {savedShop && <div role="status" className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
-        <CheckCircle2 className="size-4 shrink-0" />
-        <span className="flex-1">{savedShop.name} saved. {acceptsOrders(savedShop)
-          ? "Visible to customers and accepting orders." : savedShop.is_active ? "Visible but closed." : "Hidden from customers."}</span>
-        <button type="button" aria-label="Dismiss shop confirmation" onClick={() => setSavedShop(null)}><X className="size-4" /></button>
-      </div>}
       <LaunchChecks hubs={hubs} onAdd={() => setHubEditor("new")} onManage={() => {
         setDrawer(true);
         requestAnimationFrame(() => document.getElementById("rate-card")?.scrollIntoView({ block: "start" }));
       }} />
-
-      {!hubs.some(h => acceptsOrders(h) && !isSampleHub(h)) && hubs.filter(h => !isSampleHub(h)).map(h => (
-        <section key={h.id} className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">
-          <strong>{h.name} · {h.is_active ? "Closed" : "Inactive"}</strong>
-          <p className="mb-3 break-words">{h.address}</p>
-          <button type="button" className="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white"
-            onClick={() => setHubEditor({ ...h, is_active: true, store_status: "open" })}>
-            Review and open shop
-          </button>
-          <p className="mt-2 text-xs">Check the details, then choose Save hub to publish this location and accept live orders.</p>
-        </section>
-      ))}
 
       {/* Rate card drawer */}
       <AnimatePresence initial={false}>
@@ -537,7 +588,7 @@ export default function AdminQueuePage() {
       <AnimatePresence>
         {paymentConfirmation && <PaymentConfirmationModal key={paymentConfirmation.id + (paymentConfirmation.upiProof?.version ?? "")} order={paymentConfirmation} onClose={() => setPaymentConfirmation(null)} onConfirm={reference => markPaidAction(paymentConfirmation, reference)} />}
         {detailsOrder && <OrderDetailsModal order={detailsOrder} onClose={() => setDetailsOrder(null)} onDownload={openFile} downloadId={downloadId} error={error} />}
-        {hubEditor && <HubEditor hub={hubEditor === "new" ? null : hubEditor} onClose={() => setHubEditor(null)} onSaved={async saved => { setSavedShop(saved); setHubEditor(null); await load(); }} />}
+        {hubEditor && <HubEditor hub={hubEditor === "new" ? null : hubEditor} onClose={() => setHubEditor(null)} onSaved={async saved => { setPublicationError(null); setSavedShop(saved); setHubEditor(null); await load(); }} />}
         {handover && <HandoverModal order={handover} onClose={() => setHandover(null)} onComplete={completeHandover} />}
       </AnimatePresence>
     </div>
