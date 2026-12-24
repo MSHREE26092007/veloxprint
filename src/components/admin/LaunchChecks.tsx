@@ -7,6 +7,7 @@ import type { Hub } from "@/lib/api";
 
 interface Health {
   productionReady: boolean;
+  supabaseProjectRef?: string | null;
   mode: "local" | "supabase";
   problems: string[];
   paymentsMode: "manual" | "test" | "live";
@@ -74,6 +75,12 @@ export function LaunchChecks({ hubs, onAdd, onManage }: {
           </div>
         </div>
         {health && <p className="text-xs font-semibold">{health.mode === "supabase" ? "Supabase" : "Local storage"} · {health.paymentsMode === "manual" ? "Staff verify payments" : `Razorpay (${health.paymentsMode})`}</p>}
+        {health?.supabaseProjectRef && (
+          <a href={`https://supabase.com/dashboard/project/${health.supabaseProjectRef}/editor`}
+            className="block break-all text-xs font-semibold text-indigo-700 underline" target="_blank" rel="noreferrer">
+            Open the connected Supabase project ({health.supabaseProjectRef})
+          </a>
+        )}
         {!!health?.problems.length && <ul className="list-disc space-y-1 rounded-xl bg-amber-50 py-3 pr-3 pl-7 text-xs text-amber-900">
           {health.problems.map(problem => <li key={problem}>{problem}</li>)}
         </ul>}

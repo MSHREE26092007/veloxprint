@@ -26,7 +26,14 @@ export function shopReadinessProblems(hubs: PrintHub[], production: boolean): st
   if (!real.length) {
     problems.push(hubs.length ? "Only sample shops exist. Save a real shop with its own name and address." : "No shop has been saved in this database. Add a shop in Rates & Shops.");
   } else if (!real.some(h => h.is_active)) {
-    problems.push("All real shops are inactive. Choose Review and open shop, then Save hub.");
+    const open = real.filter(h => h.store_status === "open" || h.store_status === "busy");
+    if (open.length) {
+      problems.push("An open or busy shop is inactive and hidden. Review and open the correct shop, then save it.");
+    } else if (real.every(h => /\b(?:demo|sample|test|temporary|placeholder|private|sandbox|qa)\b/i.test(h.name + " " + h.address))) {
+      problems.push("Only inactive test or private locations were found. Add the actual shop name and address in Rates & Shops.");
+    } else {
+      problems.push("All real shops are inactive and closed. Choose Review and open shop, then Save hub.");
+    }
   } else if (!real.some(acceptsOrders)) {
     problems.push("All active shops are closed. Set an active shop to Open or Busy.");
   }

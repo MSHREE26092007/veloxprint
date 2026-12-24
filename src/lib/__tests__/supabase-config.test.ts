@@ -142,3 +142,12 @@ describe("Supabase native and legacy environment variables", () => {
     ]);
   });
 });
+
+it("only shares a valid public Supabase project reference", async () => {
+  const { publicProjectRef } = await import("../supabase/public-config");
+  const ref = "abcdefghijklmnopqrst";
+  const domain = ref + ".supabase.co";
+  expect(publicProjectRef("https://" + domain + "/")).toBe(ref);
+  for (const value of [undefined, "https://user:secret@" + domain, "https://" + domain + "?key=private", "other"])
+    expect(publicProjectRef(value)).toBeNull();
+});

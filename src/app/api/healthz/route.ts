@@ -1,3 +1,4 @@
+import { getPublicSupabaseConfig, publicProjectRef } from "@/lib/supabase/public-config";
 import { connection } from "next/server";
 import { mode, checkBackendHealthDb } from "@/lib/server/repository";
 import { adminSecret, productionMisconfig } from "@/lib/server/guard";
@@ -15,6 +16,7 @@ export async function GET() {
   if (payments.provider === "razorpay" && payments.testMode)
     problems.push("Razorpay test mode is enabled. Use live credentials before accepting real payments.");
   return json({
+    supabaseProjectRef: mode === "supabase" ? publicProjectRef(getPublicSupabaseConfig().url) : null,
     ok: backend.ok, mode, adminConfigured: !!adminSecret(),
     productionReady: backend.ok && problems.length === 0 && (mode === "supabase" || (!!process.env.VELOX_DATA_DIR && !process.env.VERCEL)),
     paymentsMode: payments.provider === "manual" ? "manual" : payments.testMode ? "test" : "live",

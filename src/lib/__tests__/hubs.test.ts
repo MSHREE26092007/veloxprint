@@ -34,3 +34,12 @@ it("distinguishes missing, sample, inactive and closed shops from a published sh
   expect(shopReadinessProblems([open, { ...demo, is_active: false }], true)).toEqual([]);
   expect(shopReadinessProblems([busy], true)).toEqual([]);
 });
+
+it("distinguishes an inactive open shop from private and closed shops without sharing details", () => {
+  const hidden = { ...inactive, store_status: "closed" as const };
+  expect(shopReadinessProblems([inactive], true)[0]).toMatch(/hidden/);
+  expect(shopReadinessProblems([hidden], true)[0]).toMatch(/inactive and closed/);
+  const report = shopReadinessProblems([{ ...hidden, name: "Private test counter" }], true);
+  expect(report[0]).toMatch(/test or private/);
+  expect(report.join(" ")).not.toContain(hidden.address);
+});
