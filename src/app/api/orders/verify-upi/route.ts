@@ -3,7 +3,7 @@ import { confirmPayment, getOrderDb } from "@/lib/server/repository";
 import { enforceRateLimit, isOperatorAuthorized } from "@/lib/server/guard";
 import { PaymentError } from "@/lib/server/payments";
 import { paymentErrorResponse, privateHeaders, readPaymentBody } from "@/lib/server/payment-http";
-import { pendingProof, upiTransactionId } from "@/lib/upi-proof";
+import { canonicalTransferReference, pendingProof } from "@/lib/upi-proof";
 import { discardProof } from "@/lib/server/upi-proof";
 import { presentOrder } from "@/lib/server/http";
 
@@ -33,11 +33,10 @@ export async function POST(req: NextRequest) {
     if (upi && order.razorpayOrderId)
       throw new PaymentError("Online checkout is linked to this order. Check its status before recording a transfer.", 409);
     // A standalone bank transfer may carry a short or punctuated bank reference.
-    const bankRef = receipt.slice(4).trim();
-    const transactionId = upi ? (proof ? upiTransactionId(bankRef) : bankRef.toUpperCase()) : null;
-    if (upi && (!transactionId || bankRef.length < 3 || bankRef.length > 95))
+    const transactionId = upi ? canonicalTransferReference(receipt) : null;
+    if (transactionId !== null && (transactionId.length < 3 || transactionId.length > 95))
       throw new PaymentError("Check the UPI or bank reference and try again.");
-    if (proof && transactionId !== proof.transactionId && !/^CASH(?:-COUNTER|:.*)$/.test(receipt))
+    if (proof && transactionId !== canonicalTransferReference(proof.transactionId) && !/^CASH(?:-COUNTER|:.*)$/.test(receipt))
       throw new PaymentError("The transaction ID must match the submitted proof. Ask the customer to replace incorrect details.", 409);
     // The unique payment_id index prevents a newly verified UPI transfer
     // from paying for two orders. Counter receipts remain order-specific.

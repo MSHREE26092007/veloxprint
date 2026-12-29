@@ -6,6 +6,11 @@ export function upiTransactionId(value: unknown): string | null {
   return /^[A-Za-z0-9][A-Za-z0-9_-]{5,63}$/.test(id) ? id.toUpperCase() : null;
 }
 
+/** One spelling per bank transfer, so spacing, dashes or letter case cannot make a used reference look new. */
+export function canonicalTransferReference(value: string): string {
+  return value.replace(/^\s*(?:UPI:\s*)+/i, "").replace(/[\s\p{Pd}\p{Cf}]+/gu, "").toUpperCase();
+}
+
 // Only a pending order may hold a proof pointer in payment_ref. payment_id
 // remains empty until an operator actually records receipt of the money.
 export function pendingProof(order: Order): Order["upiProof"] {
