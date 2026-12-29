@@ -367,3 +367,52 @@ describe("private UPI proofs", () => {
     expect((await repo.getOrderDb(second.id))?.paymentStatus).toBe("pending");
   });
 });
+
+describe("UPI reference reuse", () => {
+  async function operator() {
+    const { NextRequest } = await import("next/server");
+    const { POST: verify } = await import("@/app/api/orders/verify-upi/route");
+    const secret = randomUUID();
+    vi.stubEnv("ADMIN_SECRET", secret);
+    vi.stubEnv("PAYMENTS_PROVIDER", "manual");
+    return (orderId: string, paymentRef: string, proofVersion?: string) =>
+      verify(new NextRequest("http://localhost/api/orders/verify-upi", {
+        method: "POST", headers: { "x-velox-admin": secret, "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId, paymentRef, proofVersion }),
+      }));
+  }
+
+  it.each([
+    ["spaces", "411100000001", "4111 0000 0001"],
+    ["hyphens", "411100000002", "4111-0000-0002"],
+    ["a pasted dash or invisible character", "411100000003", "4111\u20130000\u200b0003"],
+    ["a repeated UPI: label", "411100000004", "upi: 411100000004"],
+    ["separators on the first entry only", "4111 0000-0005", "411100000005"],
+  ])("rejects a transfer already used on another order despite %s", async (_, used, retyped) => {
+    const confirm = await operator();
+    const first = await repo.createOrderDb(input());
+    const second = await repo.createOrderDb(input());
+    expect((await confirm(first.id, "UPI:" + used)).status).toBe(200);
+    expect((await confirm(second.id, "UPI:" + retyped)).status).toBe(409);
+    expect((await repo.getOrderDb(second.id))?.paymentStatus).toBe("pending");
+    expect((await confirm(second.id, "UPI:9" + used)).status).toBe(200);
+  });
+
+  it("matches a retyped reference against a customer proof containing hyphens", async () => {
+    const confirm = await operator();
+    const first = await repo.createOrderDb(input());
+    const second = await repo.createOrderDb(input());
+    const version = "a".repeat(32);
+    expect(await repo.saveProofReference(first.id, null, `upi-proof-v1:${version}:AXIS-4222-0001`)).toBe(true);
+    expect((await confirm(first.id, "UPI:AXIS-4222-0001", version)).status).toBe(200);
+    expect((await confirm(second.id, "UPI:axis 4222 0001")).status).toBe(409);
+    expect((await repo.getOrderDb(second.id))?.paymentStatus).toBe("pending");
+  });
+
+  it("rejects a reference made only of separators", async () => {
+    const confirm = await operator();
+    const order = await repo.createOrderDb(input());
+    expect((await confirm(order.id, "UPI:-- - --")).status).toBe(400);
+    expect((await repo.getOrderDb(order.id))?.paymentStatus).toBe("pending");
+  });
+});
